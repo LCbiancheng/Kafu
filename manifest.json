@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "dadada 提示音",
+  "version": "2.9.4",
+  "description": "新单提示音为 dadada。跳过已有工单，仅为最新确认的新单打开接手验证。",
+  "minimum_chrome_version": "111",
+  "icons": {
+    "128": "icon.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://kefu.ttzzaaww.shop/admin/*"
+      ],
+      "js": [
+        "sound.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://kefu.ttzzaaww.shop/admin/*"
+      ],
+      "js": [
+        "focus.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://kefu.ttzzaaww.shop/admin/*"
+      ],
+      "js": [
+        "take.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
