@@ -240,6 +240,11 @@
   function updatePending(state, snapshot) {
     const starting = state.latestAt === null;
     state.update(snapshot);
+    for (const item of snapshot.items) {
+      const label = String(item?.ticketNo ?? item?.no ?? item?.number ?? item?.code ?? "").trim();
+      if (label) { state.domKnownNumbers.add(label); state.domPendingNumbers.delete(label); }
+    }
+    checkForVisibleNewRows(state);
     if (starting) notify("监控已就绪，开始监控新入队工单。", "busy", "监控中");
   }
   function notify(message, tone = "busy", title = globalThis.grabAssistantQueue.label) {
@@ -276,6 +281,34 @@
       }
     }
     return matches.length === 1 ? matches[0] : null;
+  }
+
+  // 页面已渲染新单但即时通知缺失时，直接唤醒同一个串行查单流程。
+  // 仅首次出现且具有唯一可点击接手按钮的编号触发；不直接点击、不缩短限流等待。
+  function checkForVisibleNewRows(state = current) {
+    if (!state || !isCurrent(state) || state.latestAt === null || Date.now() < state.notBefore) return;
+    let discovered = false;
+    for (const node of document.querySelectorAll('.font-mono, [data-ticket-no], code')) {
+      const number = (node.dataset?.ticketNo || node.textContent || "").trim();
+      if (!number || number.length > 80 || state.domKnownNumbers.has(number)) continue;
+      const button = takeButton(number);
+      if (!button) continue;
+      let row = button.parentElement, unambiguous = false;
+      for (let level = 0; row && level < 6; level++, row = row.parentElement) {
+        const actions = Array.from(row.querySelectorAll("button")).filter(node => node.textContent.trim() === "接手");
+        if (actions.length > 1) break;
+        const numbers = row.querySelectorAll('.font-mono, [data-ticket-no], code');
+        if (actions.length === 1 && actions[0] === button && numbers.length === 1) { unambiguous = true; break; }
+      }
+      if (!unambiguous) continue;
+      state.domKnownNumbers.add(number);
+      state.domDetectedAt.set(number, Date.now());
+      state.domPendingNumbers.add(number);
+      state.domRetryCount = 0;
+      note("dom-event", { ticketNo: number, reason: "页面出现新单，立即核实接手，无需等待轮询" });
+      discovered = true;
+    }
+    if (discovered) void refresh();
   }
 
   function isCurrent(state) {
@@ -368,7 +401,11 @@
     button.click();
     state.lastOpenedAt = Date.now();
     state.lastOpenedTicket = target.number;
-    note("opened", { ticketNo: target.number });
+    const detectedAt = state.domDetectedAt.get(target.number);
+    note("opened", { ticketNo: target.number,
+      elapsedMs: Date.now() - (detectedAt ?? target.observedAt),
+      reason: detectedAt == null ? "接口发现新单至接手按钮点击" : "页面发现新单至接手按钮点击" });
+    state.domDetectedAt.delete(target.number);
     console.log("[待审核助手] 已打开接手验证：", target.number);
     const next = activeTarget(state);
     if (next) {
@@ -390,7 +427,8 @@
       }), {
         endpoint, failures: 0, notBefore: 0,
         lastAttemptAt: null, lastSuccessAt: null, baselineCount: null,
-        lastOpenedAt: null, lastOpenedTicket: "", error: ""
+        lastOpenedAt: null, lastOpenedTicket: "", error: "",
+        domKnownNumbers: new Set(), domDetectedAt: new Map(), domPendingNumbers: new Set(), domRetryCount: 0
       }) : null;
     }
     if (!current || queueChanged) publishMonitorStatus();
@@ -435,6 +473,12 @@
       if (state.latestAt === null) state.baselineCount = snapshot.items.length;
       updatePending(state, snapshot);
       if (!refreshQueued) await openVerification(state);
+      // 页面可能先于队列接口更新：仅为真实新行补查两次，之后恢复原有轮询。
+      if (state.domPendingNumbers.size && state.domRetryCount < 2) {
+        clearTimeout(state.timer);
+        state.domRetryCount++;
+        state.timer = setTimeout(refresh, 200 * state.domRetryCount);
+      }
     } finally {
       checking = false;
       publishMonitorStatus();
@@ -500,6 +544,12 @@
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.action === "getMonitorStatus") respond(monitorStatus());
+  });
+
+  const newOrderObserver = new MutationObserver(() => checkForVisibleNewRows());
+  newOrderObserver.observe(document.documentElement, {
+    subtree: true, childList: true, characterData: true, attributes: true,
+    attributeFilter: ["disabled", "aria-disabled", "class", "style", "hidden", "data-ticket-no"]
   });
 
   window.addEventListener("message", event => {

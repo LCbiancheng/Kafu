@@ -160,6 +160,7 @@ let recentActivity = [];
 const activityLatest = document.getElementById("activity-latest");
 const activityStatus = document.getElementById("activity-status");
 const phaseLabels = {
+  "dom-event": "页面发现新单",
   "confirmed": "网站提示接手成功", "initialization-error": "验证模块未就绪",
   "baseline": "监控已开始", "target-found": "发现新入队工单", "busy": "等待上一单验证结束", "queue-event": "收到队列通知", "skipped": "跳过工单",
   "row-wait": "等待接手按钮", "reservation-denied": "未获得点击机会", "query-failed": "队列查询失败",

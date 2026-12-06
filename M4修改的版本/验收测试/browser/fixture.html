@@ -4,7 +4,7 @@ history.replaceState({},'', '/admin/queue?tab='+tab);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),records=[],calls=[],opens=[],posts=[],reserves=new Set(),pending=new Map();let items=[],firstResolve,finished=false,eventAt=0,ocrCalls=0;
 const first=new Promise(r=>firstResolve=r);let requestId=0;
 window.addEventListener('message',event=>{if(event.origin===location.origin&&event.data?.replyTo===id){const fn=pending.get(event.data.requestId);if(fn){pending.delete(event.data.requestId);fn(event.data.result);}}});
-window.chrome={storage:{local:{get:async defaults=>({...defaults,autoVerification:true})},onChanged:{addListener(){}}},runtime:{getManifest:()=>({version:plugin==='check'||plugin==='review'?'4.0.1':'before'}),onConnect:{addListener(){}},onMessage:{addListener(){}},sendMessage:async m=>{
+window.chrome={storage:{local:{get:async defaults=>({...defaults,autoVerification:true})},onChanged:{addListener(){}}},runtime:{getManifest:()=>({version:plugin==='check'?'4.0.1':plugin==='review'?'4.0.2':'before'}),onConnect:{addListener(){}},onMessage:{addListener(){}},sendMessage:async m=>{
  if(m.action==='recordActivity'){records.push(m.entry);return{queued:true};}
  if(m.action==='focusTab')return;
  if(m.action==='releaseTake'){reserves.delete(m.ticketNo);return true;}

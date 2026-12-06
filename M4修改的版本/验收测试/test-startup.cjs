@@ -2,7 +2,7 @@ const {fixture}=require('./fixture.cjs'),{readSource}=require('./paths.cjs'),ass
 (async()=>{
  for(const folder of ['check','review']){
   const manifest=JSON.parse(readSource(folder,'manifest.json'));
-  assert.equal(manifest.version,'4.0.1');assert(!manifest.content_scripts.some(x=>x.js.includes('queue-selection.js')));
+  assert.equal(manifest.version,folder==='review'?'4.0.2':'4.0.1');assert(!manifest.content_scripts.some(x=>x.js.includes('queue-selection.js')));
   // Reproduce the screenshot's missing constructor and cover a conflicting/non-constructible global.
   for(const legacyGlobal of [undefined,{},()=>{}]){
    const f=fixture(folder,folder,[],legacyGlobal);await f.ready();assert.equal(f.monitor().status,'watching');
