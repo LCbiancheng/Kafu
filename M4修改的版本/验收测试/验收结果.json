@@ -1,0 +1,735 @@
+{
+  "version": "4.0.0",
+  "date": "2026-12-06",
+  "recommended": [
+    "需核对",
+    "待审核"
+  ],
+  "m4": "原目录保留，不推荐与新版需核对同时启用",
+  "tests": {
+    "node": "PASS: queue selection, take pipeline, rate limits, reservations, popup, verification, 46128 arithmetic cases, OCR worker recovery",
+    "native_browser": [
+      {
+        "harness": true,
+        "id": "F3",
+        "plugin": "check",
+        "tab": "check",
+        "kind": "old-created",
+        "expected": 1,
+        "error": null,
+        "opens": [
+          "F3-A"
+        ],
+        "posts": [
+          {
+            "number": "F3-A",
+            "answer": "13",
+            "accepted": true
+          }
+        ],
+        "ocrCalls": 1,
+        "queries": 3,
+        "elapsed": 491.19999998807907,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "监控已就绪；启动时已有 0 单不自动接手"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "target-found",
+            "ticketNo": "F3-A",
+            "reason": "监控基线后首次出现，创建时间不作为入队时间"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F3-A",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F3-A"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F3-A",
+            "elapsedMs": 2
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F3-A",
+            "elapsedMs": 96,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F3-A",
+            "elapsedMs": 116
+          },
+          {
+            "phase": "confirmed",
+            "ticketNo": "F3-A",
+            "elapsedMs": 149,
+            "reason": "网站提示：工单 F3-A 接手成功"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F4",
+        "plugin": "review",
+        "tab": "review",
+        "kind": "missing-time",
+        "expected": 1,
+        "error": null,
+        "opens": [
+          "F4-A"
+        ],
+        "posts": [
+          {
+            "number": "F4-A",
+            "answer": "13",
+            "accepted": true
+          }
+        ],
+        "ocrCalls": 1,
+        "queries": 3,
+        "elapsed": 480.40000000596046,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "监控已就绪；启动时已有 0 单不自动接手"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "target-found",
+            "ticketNo": "F4-A",
+            "reason": "监控基线后首次出现，创建时间不作为入队时间"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F4-A",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F4-A"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F4-A",
+            "elapsedMs": 1
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F4-A",
+            "elapsedMs": 40,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F4-A",
+            "elapsedMs": 61
+          },
+          {
+            "phase": "confirmed",
+            "ticketNo": "F4-A",
+            "elapsedMs": 94,
+            "reason": "网站提示：工单 F4-A 接手成功"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F9",
+        "plugin": "review-before",
+        "tab": "review",
+        "kind": "known-new",
+        "expected": 1,
+        "error": null,
+        "opens": [
+          "F9-A"
+        ],
+        "posts": [
+          {
+            "number": "F9-A",
+            "answer": "13",
+            "accepted": true
+          }
+        ],
+        "ocrCalls": 1,
+        "queries": 3,
+        "elapsed": 491.30000001192093,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "启动基线，跳过已有 0 单"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F9-A",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F9-A"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F9-A",
+            "elapsedMs": 2
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F9-A",
+            "elapsedMs": 124,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F9-A",
+            "elapsedMs": 156
+          },
+          {
+            "phase": "unconfirmed",
+            "ticketNo": "F9-A",
+            "elapsedMs": 188,
+            "reason": "验证框已关闭，尚未确认接手成功，请查看后台工单归属。"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F8",
+        "plugin": "check-before",
+        "tab": "check",
+        "kind": "known-new",
+        "expected": 1,
+        "error": null,
+        "opens": [
+          "F8-A"
+        ],
+        "posts": [
+          {
+            "number": "F8-A",
+            "answer": "13",
+            "accepted": true
+          }
+        ],
+        "ocrCalls": 1,
+        "queries": 3,
+        "elapsed": 508,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "启动基线，跳过已有 0 单"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F8-A",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F8-A"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F8-A",
+            "elapsedMs": 8
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F8-A",
+            "elapsedMs": 165,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F8-A",
+            "elapsedMs": 188
+          },
+          {
+            "phase": "unconfirmed",
+            "ticketNo": "F8-A",
+            "elapsedMs": 219,
+            "reason": "验证框已关闭，尚未确认接手成功，请查看后台工单归属。"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F7",
+        "plugin": "check",
+        "tab": "check",
+        "kind": "new-layout",
+        "expected": 1,
+        "error": null,
+        "opens": [
+          "F7-A"
+        ],
+        "posts": [
+          {
+            "number": "F7-A",
+            "answer": "13",
+            "accepted": true
+          }
+        ],
+        "ocrCalls": 1,
+        "queries": 3,
+        "elapsed": 523.1000000238419,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "监控已就绪；启动时已有 0 单不自动接手"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "target-found",
+            "ticketNo": "F7-A",
+            "reason": "监控基线后首次出现，创建时间不作为入队时间"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F7-A",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F7-A"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F7-A",
+            "elapsedMs": 0
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F7-A",
+            "elapsedMs": 75,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F7-A",
+            "elapsedMs": 106
+          },
+          {
+            "phase": "confirmed",
+            "ticketNo": "F7-A",
+            "elapsedMs": 138,
+            "reason": "网站提示：工单 F7-A 接手成功"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F5",
+        "plugin": "check",
+        "tab": "check",
+        "kind": "batch",
+        "expected": 2,
+        "error": null,
+        "opens": [
+          "F5-A",
+          "F5-B"
+        ],
+        "posts": [
+          {
+            "number": "F5-A",
+            "answer": "13",
+            "accepted": true
+          },
+          {
+            "number": "F5-B",
+            "answer": "13",
+            "accepted": true
+          }
+        ],
+        "ocrCalls": 2,
+        "queries": 4,
+        "elapsed": 656.2000000178814,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "监控已就绪；启动时已有 0 单不自动接手"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "target-found",
+            "ticketNo": "F5-A",
+            "reason": "监控基线后首次出现，入队时间有效"
+          },
+          {
+            "phase": "target-found",
+            "ticketNo": "F5-B",
+            "reason": "监控基线后首次出现，入队时间有效"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F5-A",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F5-A"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F5-B",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F5-A",
+            "elapsedMs": 1
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F5-A",
+            "elapsedMs": 85,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F5-A",
+            "elapsedMs": 114
+          },
+          {
+            "phase": "confirmed",
+            "ticketNo": "F5-A",
+            "elapsedMs": 146,
+            "reason": "网站提示：工单 F5-A 接手成功"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F5-B"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F5-B",
+            "elapsedMs": 1
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F5-B",
+            "elapsedMs": 32,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F5-B",
+            "elapsedMs": 56
+          },
+          {
+            "phase": "confirmed",
+            "ticketNo": "F5-B",
+            "elapsedMs": 88,
+            "reason": "网站提示：工单 F5-B 接手成功"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F6",
+        "plugin": "review",
+        "tab": "review",
+        "kind": "batch",
+        "expected": 2,
+        "error": null,
+        "opens": [
+          "F6-A",
+          "F6-B"
+        ],
+        "posts": [
+          {
+            "number": "F6-A",
+            "answer": "13",
+            "accepted": true
+          },
+          {
+            "number": "F6-B",
+            "answer": "13",
+            "accepted": true
+          }
+        ],
+        "ocrCalls": 2,
+        "queries": 4,
+        "elapsed": 645.4000000059605,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "监控已就绪；启动时已有 0 单不自动接手"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "target-found",
+            "ticketNo": "F6-A",
+            "reason": "监控基线后首次出现，入队时间有效"
+          },
+          {
+            "phase": "target-found",
+            "ticketNo": "F6-B",
+            "reason": "监控基线后首次出现，入队时间有效"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F6-A",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F6-A"
+          },
+          {
+            "phase": "row-wait",
+            "ticketNo": "F6-B",
+            "reason": "已发现新单，等待页面出现可点击的接手按钮"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F6-A",
+            "elapsedMs": 1
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F6-A",
+            "elapsedMs": 33,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F6-A",
+            "elapsedMs": 63
+          },
+          {
+            "phase": "confirmed",
+            "ticketNo": "F6-A",
+            "elapsedMs": 94,
+            "reason": "网站提示：工单 F6-A 接手成功"
+          },
+          {
+            "phase": "opened",
+            "ticketNo": "F6-B"
+          },
+          {
+            "phase": "recognizing",
+            "ticketNo": "F6-B",
+            "elapsedMs": 1
+          },
+          {
+            "phase": "recognized",
+            "ticketNo": "F6-B",
+            "elapsedMs": 20,
+            "text": "14-1",
+            "answer": "13"
+          },
+          {
+            "phase": "submitted",
+            "ticketNo": "F6-B",
+            "elapsedMs": 45
+          },
+          {
+            "phase": "confirmed",
+            "ticketNo": "F6-B",
+            "elapsedMs": 76,
+            "reason": "网站提示：工单 F6-B 接手成功"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F2",
+        "plugin": "m4",
+        "tab": "check",
+        "kind": "old-created",
+        "expected": 0,
+        "error": null,
+        "opens": [],
+        "posts": [],
+        "ocrCalls": 0,
+        "queries": 2,
+        "elapsed": 2384.2000000178814,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "启动基线，跳过已有 0 单"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "skipped",
+            "ticketNo": "F2-A",
+            "reason": "工单时间未晚于监控基线或最新工单，或已超过两分钟"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F0",
+        "plugin": "check-before",
+        "tab": "check",
+        "kind": "old-created",
+        "expected": 0,
+        "error": null,
+        "opens": [],
+        "posts": [],
+        "ocrCalls": 0,
+        "queries": 2,
+        "elapsed": 2394.699999988079,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "启动基线，跳过已有 0 单"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "skipped",
+            "ticketNo": "F0-A",
+            "reason": "工单时间未晚于监控基线或最新工单，或已超过两分钟"
+          }
+        ]
+      },
+      {
+        "harness": true,
+        "id": "F1",
+        "plugin": "review-before",
+        "tab": "review",
+        "kind": "missing-time",
+        "expected": 0,
+        "error": null,
+        "opens": [],
+        "posts": [],
+        "ocrCalls": 0,
+        "queries": 2,
+        "elapsed": 2394.7999999821186,
+        "records": [
+          {
+            "phase": "baseline",
+            "reason": "启动基线，跳过已有 0 单"
+          },
+          {
+            "phase": "queue-event"
+          },
+          {
+            "phase": "skipped",
+            "ticketNo": "F1-A",
+            "reason": "缺少有效入队时间，无法判断是否为最新新单"
+          }
+        ]
+      }
+    ]
+  },
+  "ocr_replay": {
+    "samples": 520,
+    "unchanged_pixels": true,
+    "previous_correct_rejected": 0,
+    "false_digit_proofs": 0,
+    "by_kind": {
+      "heldout": {
+        "samples": 360,
+        "before": {
+          "correct": 288,
+          "wrong": 27,
+          "manual": 45
+        },
+        "answer": {
+          "correct": 288,
+          "wrong": 23,
+          "manual": 49
+        }
+      },
+      "screenshot": {
+        "samples": 10,
+        "before": {
+          "correct": 10,
+          "wrong": 0,
+          "manual": 0
+        },
+        "answer": {
+          "correct": 10,
+          "wrong": 0,
+          "manual": 0
+        }
+      },
+      "synthetic": {
+        "samples": 150,
+        "before": {
+          "correct": 141,
+          "wrong": 4,
+          "manual": 5
+        },
+        "answer": {
+          "correct": 141,
+          "wrong": 1,
+          "manual": 8
+        }
+      }
+    }
+  },
+  "limits": [
+    "真实网站尚待用户加载4.0.0后验证，本地模拟结果不能代表真实接单速度",
+    "OCR仍有误识别风险，无法保证百分之百精度；不确定或出错转人工",
+    "网站限流按Retry-After暂停；不缩短网站要求的等待",
+    "启动首个快照中已有工单作为基线，不自动接手"
+  ],
+  "source_sha256": {
+    "check": {
+      "diagnostics.js": "0d623f0c90722539434b07810b150b1520c866ce1796caa25752f562a9a98259",
+      "popup.js": "877af8cf322818136552787ed1ae2b3b8135a4eb7aaea216016c47960c277803",
+      "background.js": "1ba9e253b31aa4d6e61b06a2b98505c2ff4901a1a1ef3714f348968ff0281c1f",
+      "sound.js": "bc8c82aca30f658e78a8de7a4b53d23daf81e1f336cb4bd8ec4389d8f170e11e",
+      "arithmetic.js": "4a20cb2ae932f93e1354b6da041f5210de0a2e57a24f912f6900160c1c3224f4",
+      "queue-selection.js": "4fd3a0ff81c6568bdc40faf1c251caa3cbebf7270aff4726c5424cb0dbf8e1bd",
+      "verification.js": "a8015a8fe16d9ee273131b0724352f36d1b313150dd1f9153323e67a38f0ec0f",
+      "small-image-preparation.js": "8ebee41afdbb7c994a3b2f516f1d0e605f5540c692aec36f838742814193f727",
+      "focus.js": "342b60efd3cb7586a689d0d28c316f31473ac6bc305d09c9b2e9cb0052b98039",
+      "scope.js": "334bb0ddf3bad375876b86e26db6ca5b841ff3b9342d1e82303892a7ef2abcd3",
+      "image-preparation.js": "2e241ef3092a1b86635e94282a6504ac98190609530988564498f99b7fe648ad",
+      "ocr.js": "70dd9a6c295dd705d43aaaf398e86bbf287e47408e032ec45c4cf70f1944b0b3",
+      "take.js": "36b09b8ab5f311f85b7f3cc204e80257400252f3798afdbc676891707e869b53"
+    },
+    "review": {
+      "diagnostics.js": "0d623f0c90722539434b07810b150b1520c866ce1796caa25752f562a9a98259",
+      "popup.js": "877af8cf322818136552787ed1ae2b3b8135a4eb7aaea216016c47960c277803",
+      "background.js": "1ba9e253b31aa4d6e61b06a2b98505c2ff4901a1a1ef3714f348968ff0281c1f",
+      "sound.js": "36ec4d9858b7d4868dc7695a56224cf643cc54d91d7eeaa0c08b505a4a8559fe",
+      "arithmetic.js": "4a20cb2ae932f93e1354b6da041f5210de0a2e57a24f912f6900160c1c3224f4",
+      "queue-selection.js": "4fd3a0ff81c6568bdc40faf1c251caa3cbebf7270aff4726c5424cb0dbf8e1bd",
+      "verification.js": "731e75648e1221f61f78b25188b01deb6d76c9536c9763480d071cfb2c2665fb",
+      "small-image-preparation.js": "8ebee41afdbb7c994a3b2f516f1d0e605f5540c692aec36f838742814193f727",
+      "focus.js": "59447c4b43186fbba539197b8b54b6cd0407462fb17c7b51712b9d7d3a1ccccb",
+      "scope.js": "ee8fabde68fd407ec6747a54a0d0de860d320b6ad744361e911dc27413d75ad3",
+      "image-preparation.js": "2e241ef3092a1b86635e94282a6504ac98190609530988564498f99b7fe648ad",
+      "ocr.js": "70dd9a6c295dd705d43aaaf398e86bbf287e47408e032ec45c4cf70f1944b0b3",
+      "take.js": "ec76cb94eb1520b42275640f4079df879d73d1fbad476848344d639c2cc2f19c"
+    }
+  }
+}

@@ -25,14 +25,14 @@ function focusTab(tab) {
   });
 }
 
-function reserveTake(ticketNo) {
+function reserveTake(ticketNo, owner) {
   if (typeof ticketNo !== "string" || !ticketNo) return false;
   const now = Date.now();
-  for (const [number, expiresAt] of reservations) {
-    if (expiresAt <= now) reservations.delete(number);
+  for (const [number, reservation] of reservations) {
+    if (reservation.expiresAt <= now) reservations.delete(number);
   }
   if (reservations.has(ticketNo)) return false;
-  reservations.set(ticketNo, now + RESERVATION_MS);
+  reservations.set(ticketNo, { owner, expiresAt: now + RESERVATION_MS });
   return true;
 }
 
@@ -48,7 +48,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!globalThis.grabAssistantMatchesQueue(sender.tab?.url || "")) return;
     const value = message.entry;
     if (!value || typeof value.phase !== "string") return;
-    const entry = { at: Date.now(), phase: value.phase.slice(0, 40), queue: globalThis.grabAssistantQueue.tab };
+    const entry = { at: Date.now(), phase: value.phase.slice(0, 40), queue: globalThis.grabAssistantQueue.tab, version: globalThis.grabAssistantQueue.version };
     for (const key of ["ticketNo", "reason", "text", "answer"]) {
       if (typeof value[key] === "string") entry[key] = value[key].slice(0, 160);
     }
@@ -66,8 +66,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.action === "recognizeArithmetic") return handleOcrMessage(message, sender, sendResponse);
+  if (message?.action === "releaseTake") {
+    const held = reservations.get(message.ticketNo);
+    const released = Boolean(held && Number.isInteger(sender.tab?.id) && held.owner === sender.tab.id);
+    if (released) reservations.delete(message.ticketNo);
+    sendResponse(released);
+    return;
+  }
   if (message?.action === "reserveTake") {
-    sendResponse(globalThis.grabAssistantMatchesQueue(sender.tab?.url || "") && reserveTake(message.ticketNo));
+    sendResponse(Number.isInteger(sender.tab?.id) && globalThis.grabAssistantMatchesQueue(sender.tab?.url || "") && reserveTake(message.ticketNo, sender.tab?.id));
     return;
   }
   if (globalThis.grabAssistantMatchesQueue(sender.tab?.url || "")) handle(message, sender.tab);

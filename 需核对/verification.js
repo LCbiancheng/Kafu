@@ -4,6 +4,7 @@
   let active = null;
   let scheduled = false;
   let initialized = false;
+  let settingsFailed = false;
   let inspectTimer;
   let progressTimer;
   let progressRevision = 0;
@@ -13,10 +14,11 @@
 
   const settingsReady = chrome.storage.local.get({ autoVerification: true }).then(settings => {
     if (!initialized) automatic = settings.autoVerification === true;
-  }).catch(error => { console.warn("[需核对助手] 无法读取验证模式", error); });
+  }).catch(error => { if (!initialized) settingsFailed = true; console.warn("[需核对助手] 无法读取验证模式", error); });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes.autoVerification) return;
     initialized = true;
+    settingsFailed = false;
     automatic = changes.autoVerification.newValue === true;
     if (!automatic) {
       if (active) release(active, "已切换为手动验证");
@@ -42,7 +44,7 @@
         "pointer-events:none;overflow-wrap:anywhere;display:grid;gap:4px";
       document.body.append(indicator);
     }
-    indicator.style.backgroundColor = tone === "notice" ? "#92400e" : "#235dc5";
+    indicator.style.backgroundColor = tone === "success" ? "#166534" : tone === "notice" ? "#92400e" : "#235dc5";
     const heading = document.createElement("strong");
     heading.style.fontSize = "17px";
     heading.textContent = title;
@@ -71,13 +73,13 @@
     label.textContent = title + " · " + text;
   }
 
-  function release(job, message, title = "已交给人工") {
+  function release(job, message, title = "已交给人工", outcome = "") {
     if (active !== job) return;
     active = null;
     clearTimeout(inspectTimer);
     if (job.input) job.input.readOnly = job.inputWasReadOnly;
-    trace(job, title === "提交结果未确认" ? "unconfirmed" : title === "自动验证已停止" ? "canceled" : "failed", { reason: message });
-    status(job.dialog, (job.ticketNo ? "工单 " + job.ticketNo + " · " : "") + message, "notice", title);
+    trace(job, outcome || (title === "提交结果未确认" ? "unconfirmed" : title === "自动验证已停止" ? "canceled" : "failed"), { reason: message });
+    status(job.dialog, (job.ticketNo ? "工单 " + job.ticketNo + " · " : "") + message, outcome === "confirmed" ? "success" : "notice", title);
   }
 
   function stillActive(job, dialog, image, source) {
@@ -111,6 +113,7 @@
           }
           const prepared = globalThis.grabAssistantPrepareImage(image);
           job.operator = prepared.operator;
+          job.operandDigits = prepared.operandDigits || null;
           status(dialog, "正在识别算术题（单次）…");
           return chrome.runtime.sendMessage({
             action: "recognizeArithmetic", image: prepared.image, deadline: job.expires
@@ -123,8 +126,11 @@
       if (!stillActive(job, dialog, image, source)) return;
       if (result?.error) throw Error(result.error);
       const recognized = String(result?.text || "").replace(/\s+/g, "").slice(0, 32);
-      const answer = globalThis.grabAssistantArithmetic(recognized, job.operator);
+      const answer = globalThis.grabAssistantArithmetic(recognized, job.operator, job.operandDigits);
       if (answer === null) {
+        if (job.operandDigits && globalThis.grabAssistantArithmetic(recognized, job.operator) !== null) {
+          throw Error("识别数字位数与图片不一致「" + recognized + "」，未自动提交");
+        }
         throw Error(recognized ? "未能解析识别结果「" + recognized + "」" : "OCR 未读到算式");
       }
 
@@ -132,7 +138,7 @@
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
       setter.call(input, answer);
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      status(dialog, "识别完成，正在提交接单…");
+      status(dialog, "识别为「" + recognized + "」，结果 " + answer + "，正在提交…");
       await new Promise(resolve => {
         let finished = false;
         const finish = () => {
@@ -155,11 +161,11 @@
         throw Error("验证按钮暂时不可用");
       }
       clearTimeout(timeout);
-      job.feedbackBeforeSubmit = new Map(feedbackNodes().map(node => [node, node.textContent.trim()]));
+      job.feedbackBeforeSubmit = new Map(feedbackNodes().map(node => [node, { text: node.textContent.trim(), visible: visible(node) }]));
       job.submitted = true;
       job.source = source;
       job.expires = Date.now() + 8000;
-      status(dialog, "已提交一次，正在等待网站返回结果。", "busy", "等待后台确认");
+      status(dialog, "已点击验证并接单一次，正在等待网站返回结果。", "busy", "等待后台确认");
       trace(job, "submitted");
       buttons[0].click();
       inspect();
@@ -175,14 +181,22 @@
   function feedbackNodes() {
     return Array.from(document.querySelectorAll('[role="alert"], [data-sonner-toast], [data-radix-toast-viewport] li, .text-red-500, .text-red-600'));
   }
-  function rejectionText(job) {
-    const localNodes = Array.from(job.dialog.querySelectorAll('[role="alert"], .text-red-500, .text-red-600'));
-    const nodes = [...feedbackNodes(), ...localNodes];
-    const rejected = nodes.find(node => visible(node) &&
-      job.feedbackBeforeSubmit?.get(node) !== node.textContent.trim() &&
-      (localNodes.includes(node) || /接手|接单|验证|验证码|工单|频繁|稍后/.test(node.textContent)) &&
-      /错误|失败|过期|不正确|已被|频繁|稍后/.test(node.textContent));
-    return rejected ? rejected.textContent.trim().slice(0, 120) : "";
+  function feedback(job) {
+    const local = Array.from(job.dialog.querySelectorAll('[role="alert"], .text-red-500, .text-red-600'));
+    const nodes = [...new Set([...feedbackNodes(), ...local])].filter(node => {
+      if (!visible(node)) return false;
+      const previous = job.feedbackBeforeSubmit?.get(node);
+      return !previous || previous.text !== node.textContent.trim() || !previous.visible;
+    });
+    const rejected = nodes.find(node =>
+      (local.includes(node) || /接手|接单|验证|验证码|工单|频繁|限流|操作太快|稍后再试/.test(node.textContent)) &&
+      /错误|失败|过期|不正确|已被|频繁|限流|拒绝|操作太快|稍后再试/.test(node.textContent));
+    const succeeded = nodes.find(node => {
+      const text = node.textContent.trim();
+      return /^(接手成功|接单成功|领取成功|已成功接手)[！!。\s]*$/.test(text) ||
+        (job.ticketNo && text.includes(job.ticketNo) && /接手成功|接单成功|已分配给(你|您|我)/.test(text));
+    });
+    return { rejected: rejected?.textContent.trim().slice(0, 120) || "", succeeded: succeeded?.textContent.trim().slice(0, 120) || "" };
   }
 
   function inspect() {
@@ -192,9 +206,13 @@
     if (!job || !automatic) return;
     if (job.submitted) {
       // 页面可能在关闭弹窗的同一轮更新中，将错误显示在全局提示里。
-      const rejected = rejectionText(job);
+      const { rejected, succeeded } = feedback(job);
       if (rejected) {
         release(job, "页面提示：" + rejected);
+        return;
+      }
+      if (succeeded) {
+        release(job, "网站提示：" + succeeded, "网站提示接手成功", "confirmed");
         return;
       }
       if (!visible(job.dialog) || job.href !== location.href) {
@@ -268,14 +286,24 @@
     }
   }, true);
   globalThis.grabAssistantVerification = {
+    notify(message, tone = "busy", title = globalThis.grabAssistantQueue.label) {
+      if (active) return false;
+      progress(message, tone, title);
+      return true;
+    },
     arm(ticketNo = "") {
-      if (!globalThis.grabAssistantMatchesQueue()) return;
-      if (active) return;
+      if (!globalThis.grabAssistantMatchesQueue()) return false;
+      if (active?.submitted && (!visible(active.dialog) || active.href !== location.href)) inspect();
+      if (active) return false;
       clearTimeout(inspectTimer);
       const job = { href: location.href, ticketNo: String(ticketNo).slice(0, 80), createdAt: Date.now(), expires: Date.now() + 10000, started: false };
       active = job;
       void settingsReady.then(() => {
         if (active !== job) return;
+        if (settingsFailed) {
+          release(job, "读取自动模式设置失败，请重新加载插件并刷新网页。", "插件尚未就绪");
+          return;
+        }
         if (!automatic) {
           active = null;
           trace(job, "manual");
@@ -286,6 +314,7 @@
         progress("已发现新单，等待验证框…", "busy", "需核对助手已接管");
         inspect();
       });
+      return true;
     }
   };
 })();

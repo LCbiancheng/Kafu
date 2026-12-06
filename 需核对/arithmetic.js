@@ -1,7 +1,7 @@
 "use strict";
 
 // 只接受完整的两数算术式，识别结果不会作为 JavaScript 执行。
-globalThis.grabAssistantArithmetic = function (text, imageOperator = null) {
+globalThis.grabAssistantArithmetic = function (text, imageOperator = null, operandDigits = null) {
   const normalized = String(text).normalize("NFKC").replace(/\uFE0F/g, "")
     .replace(/[−–—﹣]/g, "-")
     .replace(/[✕✖⋅·]/g, "*")
@@ -17,6 +17,8 @@ globalThis.grabAssistantArithmetic = function (text, imageOperator = null) {
   // 只在等号右侧容纳 ?2、2?、?- 等两字符问号误读，操作数不作删改。
   const match = expression.match(/^(\d{1,4})([+\-xX×*÷/])(\d{1,4})(?:=(?:[?7]{0,2}|\?[0-9+\-xX×*÷\/]|[0-9+\-xX×*÷\/]\?)|\?{1,2})?$/);
   if (!match) return null;
+  if (Array.isArray(operandDigits) && operandDigits.length === 2 && operandDigits.every(n => Number.isInteger(n) && n >= 1 && n <= 4) &&
+      (match[1].length !== operandDigits[0] || match[3].length !== operandDigits[1])) return null;
   const left = Number(match[1]);
   const right = Number(match[3]);
   let operator = match[2];

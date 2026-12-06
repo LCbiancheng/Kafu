@@ -279,9 +279,17 @@
     return { image: canvas.toDataURL("image/png"),
       operator: division ? "/" : multiplication ? "*" : linearSign ? linearSign.operator : null, isolatedExpression: Boolean(equals) };
   };
+  function attachDigitProof(prepared, image) {
+    const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+    if (!prepared.operandDigits && !["*", "/"].includes(prepared.operator) && width <= 100 && height <= 40) {
+      const proof = prepareStandardImage(image, { proofOnly: true });
+      if (proof.operandDigits) prepared.operandDigits = proof.operandDigits;
+    }
+    return prepared;
+  }
   // 保留大图已分离算式、小图已确认运算符的路径；其余图片回退预处理，不增加 OCR 次数。
   globalThis.grabAssistantPrepareImage = function (image) {
-    const prepared = prepareAtNativeScale(image);
+    const prepared = attachDigitProof(prepareAtNativeScale(image), image);
     const width = image.naturalWidth || image.width;
     const height = image.naturalHeight || image.height;
     if ((prepared.isolatedExpression && (prepared.operator || width > 100 || height > 40)) ||
@@ -295,6 +303,6 @@
     context.fillStyle = "white";
     context.fillRect(0, 0, resized.width, resized.height);
     context.drawImage(image, 0, 0, resized.width, resized.height);
-    return prepareAtNativeScale(resized);
+    return attachDigitProof(prepareAtNativeScale(resized), resized);
   };
 })();

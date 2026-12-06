@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><style>body{display:grid;grid-template-columns:repeat(4,185px)}iframe{width:175px;height:155px}</style><script src="/vendor/tesseract.min.js"></script><script>
+const workers={},chains={},results=[],cases=[['check','check','old-created',1],['review','review','missing-time',1],['check','check','batch',2],['review','review','batch',2],['check','check','new-layout',1],['check','check','known-new',1],['review','review','known-new',1]];
+window.addEventListener('message',event=>{
+ if(event.origin!==location.origin)return;const m=event.data;
+ if(m?.ocr){const run=()=>Promise.all(m.images.map(async image=>{const r=await workers[m.tab].recognize(image);return{text:r.data.text,confidence:r.data.confidence};}));chains[m.tab]=chains[m.tab].catch(()=>{}).then(async()=>{const r=await run();event.source.postMessage({replyTo:m.id,requestId:m.requestId,result:m.images.length===1?r[0]:{results:r}},location.origin);});}
+ if(m?.harness){results.push(m);if(results.length===cases.length)fetch('/result',{method:'POST',body:JSON.stringify(results)});}
+});
+(async()=>{
+ for(const tab of ['check','review']){workers[tab]=await Tesseract.createWorker('eng',1,{workerPath:'/vendor/worker.min.js',corePath:'/vendor',langPath:'/vendor',workerBlobURL:false,gzip:true},{load_system_dawg:'0',load_freq_dawg:'0',load_punc_dawg:'0'});await workers[tab].setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789+-xX*×/÷➗=?',user_defined_dpi:'300'});chains[tab]=Promise.resolve();}
+ for(const [i,c] of cases.entries()){const f=document.createElement('iframe');f.src='/fixture.html?plugin='+c[0]+'&tab='+c[1]+'&kind='+c[2]+'&expected='+c[3]+'&id=F'+i;document.documentElement.append(f);}
+})().catch(async e=>fetch('/result',{method:'POST',body:JSON.stringify({error:String(e)})}));
+</script>

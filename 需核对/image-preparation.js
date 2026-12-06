@@ -1,6 +1,6 @@
 "use strict";
 
-globalThis.grabAssistantPrepareImage = function (image) {
+globalThis.grabAssistantPrepareImage = function (image, options = {}) {
   const width = image.naturalWidth || image.width;
   const height = image.naturalHeight || image.height;
   const source = document.createElement("canvas");
@@ -96,6 +96,42 @@ globalThis.grabAssistantPrepareImage = function (image) {
   }
   // 只有三段除号特征明确且两边有字符时，才提供除号信息。
   const identified = operators.length === 1 ? operators[0] : null;
+  // 仅在等号与唯一的加减号形状都明确时，提供数字位数校验；不推测数字内容。
+  let operandDigits = null;
+  if (equals >= 0) {
+    const signs = [];
+    for (let index = 1; index < expressionGroups.length - 1; index++) {
+      const box = expressionGroups[index], g = geometry(box);
+      if (g.bands !== 1 || g.width < 3) continue;
+      let shape = g.height <= g.width * 0.45 && g.ink >= g.width * g.height * 0.7;
+      if (!shape && g.height >= 5 && g.width >= g.height * 0.6 && g.width <= g.height * 1.7) {
+        const rows = g.rows.map((n, i) => n >= g.width * 0.75 ? i : -1).filter(i => i >= 0);
+        const columns = [];
+        for (let x = box.left; x <= box.right; x++) {
+          let n = 0;
+          for (let y = box.top; y <= box.bottom; y++) if (gray[y * width + x] <= threshold) n++;
+          if (n >= g.height * 0.75) columns.push(x - box.left);
+        }
+        if (rows.length && columns.length) {
+          const cy = (rows[0] + rows.at(-1)) / 2 / (g.height - 1);
+          const cx = (columns[0] + columns.at(-1)) / 2 / (g.width - 1);
+          shape = Math.abs(cy - 0.5) <= 0.18 && Math.abs(cx - 0.5) <= 0.18;
+        }
+      }
+      if (shape) signs.push(index);
+    }
+    if (signs.length === 1 && !identified) {
+      const index = signs[0], digits = expressionGroups.filter((_, i) => i !== index);
+      const maxHeight = Math.max(...digits.map(box => geometry(box).height));
+      const centers = digits.map(box => (box.top + box.bottom) / 2);
+      const clear = digits.every(box => {
+        const g = geometry(box);
+        return g.height >= maxHeight * 0.8 && g.width <= g.height * 1.1 && g.ink >= g.width * g.height * 0.1;
+      }) && Math.max(...centers) - Math.min(...centers) <= maxHeight * 0.2;
+      if (clear && index <= 4 && expressionGroups.length - index - 1 <= 4) operandDigits = [index, expressionGroups.length - index - 1];
+    }
+  }
+  if (options?.proofOnly) return { operandDigits };
   const last = expressionGroups.at(-1);
   const cropRight = equals >= 0 && last ? last.right + 1 : width;
   const cropLeft = expressionGroups[0]?.left ?? 0;
@@ -138,5 +174,5 @@ globalThis.grabAssistantPrepareImage = function (image) {
     output.lineTo(x + w / 2, y + h);
     output.stroke();
   }
-  return { image: canvas.toDataURL("image/png"), operator: identified?.operator === "/" ? "/" : null, isolatedExpression: equals >= 0 && expressionGroups.length >= 3 };
+  return { image: canvas.toDataURL("image/png"), operator: identified?.operator === "/" ? "/" : null, isolatedExpression: equals >= 0 && expressionGroups.length >= 3, operandDigits };
 };

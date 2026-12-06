@@ -43,6 +43,7 @@ const stateMessages = {
   http: "服务器查询失败，正在重试",
   format: "队列返回异常，请检查登录状态或刷新页面",
   network: "网络查询失败，正在重试",
+  throttled: "网站限流，正在按要求暂停查询",
   inactive: "请打开需要监控的客服队列"
 };
 
@@ -61,8 +62,9 @@ function updateStateText(text) {
 function renderMonitor(report) {
   if (!report || !Object.hasOwn(stateMessages, report.status)) return;
   clearTimeout(delayTimer);
-  updateStateText(stateMessages[report.status]);
-  if (report.status === "watching" && Number.isFinite(report.lastAttemptAt)) {
+  const oldPage = report.contentVersion !== chrome.runtime.getManifest().version;
+  updateStateText(oldPage ? "页面版本不一致，请刷新队列网页" : stateMessages[report.status]);
+  if (!oldPage && report.status === "watching" && Number.isFinite(report.lastAttemptAt)) {
     const showDelay = () => updateStateText("监控查询已延迟，请检查标签页是否暂停");
     const remaining = report.lastAttemptAt + DELAYED_AFTER_MS - Date.now();
     if (remaining <= 0) showDelay();
@@ -70,7 +72,10 @@ function renderMonitor(report) {
   }
   const queue = queueLabels[report.tab] || "";
   const baseline = Number.isInteger(report.baselineCount) ? "启动时已跳过 " + report.baselineCount + " 单" : "";
-  monitorDetail.textContent = [queue, baseline].filter(Boolean).join(" · ");
+  const queueCounts = Number.isInteger(report.queueCount) ? "队列返回 " + report.queueCount + " 单 / 待接手 " + report.unassignedCount + " 单" : "";
+  const pending = Number.isInteger(report.pendingCount) && report.pendingCount ? "新单等待 " + report.pendingCount + " 单" : "";
+  const retry = Number.isFinite(report.nextAttemptAt) && report.nextAttemptAt > Date.now() ? "预计 " + timeLabel(report.nextAttemptAt) + " 重试" : "";
+  monitorDetail.textContent = [queue, baseline, queueCounts, pending, retry, oldPage ? "网页版本 " + (report.contentVersion || "未上报") : ""].filter(Boolean).join(" · ");
   lastCheck.textContent = timeLabel(report.lastSuccessAt);
   lastOpened.textContent = report.lastOpenedTicket
     ? report.lastOpenedTicket + " · " + timeLabel(report.lastOpenedAt)
@@ -155,7 +160,8 @@ let recentActivity = [];
 const activityLatest = document.getElementById("activity-latest");
 const activityStatus = document.getElementById("activity-status");
 const phaseLabels = {
-  "baseline": "监控已开始", "queue-event": "收到队列通知", "skipped": "跳过工单",
+  "confirmed": "网站提示接手成功", "initialization-error": "验证模块未就绪",
+  "baseline": "监控已开始", "target-found": "发现新入队工单", "busy": "等待上一单验证结束", "queue-event": "收到队列通知", "skipped": "跳过工单",
   "row-wait": "等待接手按钮", "reservation-denied": "未获得点击机会", "query-failed": "队列查询失败",
   "opened": "已点击接手", "recognizing": "正在识别", "recognized": "识别完成",
   "submitted": "已点击验证并接单", "unconfirmed": "接手结果未确认", "failed": "验证未完成",
@@ -177,3 +183,5 @@ document.getElementById("copy-activity").addEventListener("click", async () => {
     activityStatus.textContent = "运行记录已复制。";
   } catch { activityStatus.textContent = "复制失败，请重试。"; }
 });
+
+document.getElementById("build-version").textContent = "版本 " + chrome.runtime.getManifest().version + " · " + globalThis.grabAssistantQueue.label;
