@@ -4,7 +4,7 @@ history.replaceState({},'', '/admin/queue?tab='+tab);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),records=[],calls=[],opens=[],posts=[],reserves=new Set(),pending=new Map();let items=[],firstResolve,finished=false,eventAt=0,ocrCalls=0;
 const first=new Promise(r=>firstResolve=r);let requestId=0;
 window.addEventListener('message',event=>{if(event.origin===location.origin&&event.data?.replyTo===id){const fn=pending.get(event.data.requestId);if(fn){pending.delete(event.data.requestId);fn(event.data.result);}}});
-window.chrome={storage:{local:{get:async defaults=>({...defaults,autoVerification:true})},onChanged:{addListener(){}}},runtime:{getManifest:()=>({version:plugin==='check'||plugin==='review'?'4.0.0':'before'}),onConnect:{addListener(){}},onMessage:{addListener(){}},sendMessage:async m=>{
+window.chrome={storage:{local:{get:async defaults=>({...defaults,autoVerification:true})},onChanged:{addListener(){}}},runtime:{getManifest:()=>({version:plugin==='check'||plugin==='review'?'4.0.1':'before'}),onConnect:{addListener(){}},onMessage:{addListener(){}},sendMessage:async m=>{
  if(m.action==='recordActivity'){records.push(m.entry);return{queued:true};}
  if(m.action==='focusTab')return;
  if(m.action==='releaseTake'){reserves.delete(m.ticketNo);return true;}
@@ -20,7 +20,7 @@ async function script(name){await new Promise((resolve,reject)=>{const e=documen
 (async()=>{
  await script('scope.js');globalThis.grabAssistantMatchesQueue=()=>new URL(location.href).searchParams.get('tab')===tab;
  for(const name of ['diagnostics.js','image-preparation.js','small-image-preparation.js','arithmetic.js','verification.js'])await script(name);
- if(plugin==='check'||plugin==='review')await script('queue-selection.js');await script('take.js');await first;await sleep(30);
+ await script('take.js');await first;await sleep(30);
  const at=Date.now();items=[{id:id+'-A',ticketNo:id+'-A',assignedAdminId:null,...(kind==='old-created'?{createdAt:at-3600000}:(kind==='batch'||kind==='known-new')?{enqueuedAt:at}:{})}];if(kind==='batch')items.push({id:id+'-B',ticketNo:id+'-B',assignedAdminId:null,enqueuedAt:at});await sleep(3);eventAt=performance.now();window.postMessage({grabAssistant:'queue-event-'+tab},location.origin);
  await sleep(180);for(const item of items)add(item.ticketNo,kind!=='new-layout');setTimeout(()=>finish(expected===0?null:'没有完成预期接手'),2200);
 })().catch(e=>finish(String(e)));

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "待审核助手",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "只监控待审核队列，独立查单与本地算术识别，需保持对应队列标签页打开。",
   "minimum_chrome_version": "116",
   "icons": {
@@ -42,7 +42,6 @@
         "small-image-preparation.js",
         "arithmetic.js",
         "verification.js",
-        "queue-selection.js",
         "take.js"
       ],
       "run_at": "document_idle"

@@ -1,7 +1,7 @@
 const {readSource,sourcePath}=require('./paths.cjs');
 const fs=require('node:fs'),vm=require('node:vm');
 const T=1800000000000;
-function fixture(folder,tab=folder.startsWith('review')?'review':'check',initial=[]){
+function fixture(folder,tab=folder.startsWith('review')?'review':'check',initial=[],legacyGlobal){
  let now=T,sequence=0,tasks=new Map(),items=initial,status=200,retryAfter='',delay=50,reserveDelay=10,allow=true,checkingObserver=false,observer,dialog=false,busy=false;
  const rows=new Map(),events={},navigation={},requests=[],clicks=[],arms=[],messages=[],notes=[],leases=new Set();let monitor;
  const location={href:'https://kefu.ttzzaaww.shop/admin/queue?tab='+tab,origin:'https://kefu.ttzzaaww.shop'};
@@ -22,7 +22,8 @@ function fixture(folder,tab=folder.startsWith('review')?'review':'check',initial
  chrome:{runtime:{onConnect:{addListener(){}},onMessage:{addListener:fn=>monitor=fn},sendMessage:async message=>{messages.push({...message,at:now});if(message.action==='focusTab')return;
  if(message.action==='releaseTake'){leases.delete(message.ticketNo);return true;}
  if(message.action==='reserveTake')return new Promise(resolve=>timeout(()=>{const granted=allow&&!leases.has(message.ticketNo);if(granted)leases.add(message.ticketNo);resolve(granted);},reserveDelay));return{};}}}});
- for(const name of ['scope.js',...(fs.existsSync(sourcePath(folder,'queue-selection.js'))?['queue-selection.js']:[]),'take.js'])vm.runInContext(readSource(folder,name),scope);
+ if(legacyGlobal!==undefined)scope.GrabAssistantQueueSelection=legacyGlobal;
+ for(const name of ['scope.js','take.js'])vm.runInContext(readSource(folder,name),scope);
  const settle=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
  async function advance(ms){await settle();const end=now+ms;while(true){const next=[...tasks].sort((a,b)=>a[1].at-b[1].at)[0];if(!next||next[1].at>end)break;tasks.delete(next[0]);now=next[1].at;next[1].fn();await settle();}now=end;await settle();}
  return{requests,clicks,arms,messages,notes,leases,add,now:()=>now,watching:()=>checkingObserver,advance,ready:()=>advance(60),snapshot:value=>items=value,http:(value,header='')=>{status=value;retryAfter=header;},reserve:(value,ms=10)=>{allow=value;reserveDelay=ms;},busy:value=>busy=value,

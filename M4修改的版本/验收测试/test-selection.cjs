@@ -2,7 +2,7 @@ const {readSource,sourcePath}=require('./paths.cjs');
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const T=1800000000000;
 for(const folder of ['check','review']){
- const scope=vm.createContext({Date:{now:()=>T+10050,parse:Date.parse}});vm.runInContext(readSource(folder,'queue-selection.js'),scope);
+ const scope=vm.createContext({Date:{now:()=>T+10050,parse:Date.parse}});const source=readSource(folder,'take.js');const start=source.indexOf('// BEGIN QUEUE SELECTION'),end=source.indexOf('// END QUEUE SELECTION');assert(start>=0&&end>start);vm.runInContext(source.slice(start,end)+'\nglobalThis.GrabAssistantQueueSelection=QueueSelection;',scope);
  const Selection=scope.GrabAssistantQueueSelection;
  const snapshot=(items,at=T+10050)=>({items,receivedAt:at,requestedAt:at-50});
  const item=(id,fields={})=>({id,ticketNo:id,assignedAdminId:null,...fields});
