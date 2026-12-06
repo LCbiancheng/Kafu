@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "需核对助手",
+  "version": "3.2.1",
+  "description": "只监控需核对队列，独立查单与本地算术识别，需保持对应队列标签页打开。",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://kefu.ttzzaaww.shop/admin/*"
+      ],
+      "js": [
+        "sound.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://kefu.ttzzaaww.shop/admin/*"
+      ],
+      "js": [
+        "scope.js",
+        "focus.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://kefu.ttzzaaww.shop/admin/*"
+      ],
+      "js": [
+        "scope.js",
+        "diagnostics.js",
+        "image-preparation.js",
+        "small-image-preparation.js",
+        "arithmetic.js",
+        "verification.js",
+        "take.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": [
+    "storage",
+    "offscreen"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "需核对助手"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; worker-src 'self'; connect-src 'self'; img-src 'self' data: blob:;"
+  },
+  "host_permissions": [
+    "https://kefu.ttzzaaww.shop/*"
+  ]
+}

@@ -1,0 +1,16 @@
+body { width: 280px; margin: 0; padding: 20px; background: #f7f9fc; color: #192c43; font: 14px/1.6 system-ui, sans-serif; }
+h1 { font-size: 18px; margin: 0 0 16px; }
+label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+p { margin: 12px 0 0; }
+input { accent-color: #235dc5; }
+#status { color: #235dc5; }
+h2 { font-size: 14px; margin: 14px 0 8px; }
+section { padding-bottom: 14px; border-bottom: 1px solid #dbe2ec; }
+#monitor-state { font-weight: 600; margin-top: 4px; color: #235dc5; }
+#monitor-detail { color: #526174; margin-top: 4px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin-bottom: 0; font-size: 12px; }
+dt { color: #526174; }
+dd { margin: 0; overflow-wrap: anywhere; text-align: right; }
+
+button { margin-top:14px; padding:8px 12px; border:0; border-radius:6px; background:#235dc5; color:white; cursor:pointer; font:inherit; }
+h1 { color:#235dc5; }

@@ -17,6 +17,7 @@
   }
 
   function send(message) {
+    if (!globalThis.grabAssistantMatchesQueue()) return;
     const current = ensurePort();
     if (current) {
       try {
@@ -34,12 +35,12 @@
   }
 
   // 长连接 + 心跳，让后台 service worker 保持唤醒，减少冷启动延迟
-  ensurePort();
+  if (globalThis.grabAssistantMatchesQueue()) ensurePort();
   setInterval(() => send({ action: "ping" }), 25000);
 
   window.addEventListener("message", event => {
     if (event.source !== window || event.origin !== location.origin) return;
-    if (event.data?.grabAssistant !== "focus-tab") return;
+    if (event.data?.grabAssistant !== "focus-tab-check") return;
     const now = Date.now();
     if (now - lastSentAt < 1500) return;
     lastSentAt = now;
