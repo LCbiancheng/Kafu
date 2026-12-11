@@ -93,8 +93,7 @@ final class Model: ObservableObject {
     private var hasWinBaseline = false
     private var firstSnapshotTime: Double?
 
-    private let key = NSHomeDirectory() + "/Desktop/开发者指令/抢单助手/.keys/grab_launcher"
-    private let host = "ubuntu@165.154.182.164"
+    private let host = "ubuntu@152.32.233.173"
 
     func refresh() { call("status") }
     func start() { call("start") }
@@ -129,10 +128,10 @@ final class Model: ObservableObject {
         busy = true
         banner = nil
         let remote = "python3 /home/ubuntu/grab/app_backend.py \(action)"
-        let args = ["-i", key, "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=15",
+        let args = ["-p", "liu03260597", "ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=15",
                     "-o", "ServerAliveInterval=5", host, remote]
         Task.detached(priority: .userInitiated) {
-            let result = Self.shell("/usr/bin/ssh", args)
+            let result = Self.shell("/opt/homebrew/bin/sshpass", args)
             await MainActor.run {
                 self.busy = false
                 self.lastRefresh = Date()
@@ -286,13 +285,13 @@ struct ContentView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button(action: model.start) { Label("启动", systemImage: "play.fill") }
+                Button(action: model.start) { Text("启动") }
                     .disabled(model.busy)
                     .help("启动抢单")
-                Button(action: model.stop) { Label("停止", systemImage: "stop.fill") }
+                Button(action: model.stop) { Text("停止") }
                     .disabled(model.busy)
                     .help("停止抢单")
-                Button(action: model.refresh) { Label("刷新", systemImage: "arrow.clockwise") }
+                Button(action: model.refresh) { Text("刷新") }
                     .disabled(model.busy)
                     .keyboardShortcut("r", modifiers: .command)
                     .help("刷新工单（⌘R）")
@@ -317,7 +316,7 @@ struct ContentView: View {
                         .frame(width: 7, height: 7)
                     Text(model.status == nil ? "等待连接" : (model.status?.running == true ? "运行中" : "已停止"))
                     Text("·  洛杉矶")
-                        .help("服务器 165.154.182.164")
+                        .help("服务器 152.32.233.173")
                     if model.busy { ProgressView().controlSize(.mini) }
                 }
                 .font(.subheadline)
