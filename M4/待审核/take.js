@@ -1186,7 +1186,10 @@
             setTimeout(() => {
               if (!lifecycle.alive() || globalThis.grabAssistantClaimPaused?.()) return;
               if (!globalThis.grabAssistantStormActive?.()) return;   // 已经命中或已收兵
+              // 池里少于 2 张就不打：next 每次调用都会消耗一张（返回 null 也消耗），
+              // 绝不能让它把最后一张题用掉——20:05 丢单就是这么发生的。
               if ((globalThis.grabAssistantTokens?.().available ?? 0) < 8) return;
+              if ((globalThis.grabAssistantWarmPool?.() ?? 0) < 2) return;
               void globalThis.grabAssistantClaimNext?.({ attempts: 2, gapMs: 70 });
             }, 250);
             return;

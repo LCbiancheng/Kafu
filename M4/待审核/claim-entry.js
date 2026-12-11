@@ -26,6 +26,8 @@
   // 这样既不碰别人的单，也不会因为间隔太久被别人抢走。
   const HINT_FRESH_MS = 5000;
   let hintChecking = false;
+  // 只读：池里现在有几张可用的题（给 next 兜底判断用，避免它把最后一张烧掉）。
+  globalThis.grabAssistantWarmPool = function () { return readPool().length; };
   globalThis.grabAssistantHasWarm = function () {
     const warm = readWarm();
     return Boolean(warm && Date.now() - warm.at < WARM_TTL_MS);
@@ -881,7 +883,12 @@
   }
   function retryWarmSoon() {
     warmFailStreak += 1;
-    if (warmFailStreak < 3) { try { localStorage.removeItem(WARM_TRY_KEY); } catch {} }
+    if (warmFailStreak < 3) {
+      try { localStorage.removeItem(WARM_TRY_KEY); } catch {}
+      // 解失败时不要等 5 秒一次的定时轮换：那 5 秒里池子是空的，来单只能空炮。
+      // 1.5 秒后立刻补一张（连续失败 3 次就停手，避免把取题额度打空）。
+      setTimeout(() => { if (lifecycle.alive()) void warmUp(true); }, 1500);
+    }
   }
 
   let warmFailStreak = 0;
