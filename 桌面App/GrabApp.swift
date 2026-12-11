@@ -316,7 +316,7 @@ struct ContentView: View {
                         .fill(model.status?.running == true ? Color.green : .secondary)
                         .frame(width: 7, height: 7)
                     Text(model.status == nil ? "等待连接" : (model.status?.running == true ? "运行中" : "已停止"))
-                    Text("·  洛杉矶")
+                    Text("·  2核2G")
                         .help("服务器 152.32.233.173")
                     if model.busy { ProgressView().controlSize(.mini) }
                 }
