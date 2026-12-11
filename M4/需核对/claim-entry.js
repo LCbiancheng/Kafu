@@ -536,7 +536,18 @@
     if (state.inflight >= STORM_INFLIGHT) { state.skipped++; return; }
     if (stormRoom() <= 0) { stormStop("本窗口连发额度已用完（保护限流）"); return; }
     stormCharge();
+    // 需核对走 /claim；待审核走 /review + approve_take（与网站前端协议一致）。
+    // 接口按「工单状态」选，不按标签页选。
+    // 实测 2026-12-11 17:20：PENDING_REVIEW 状态的单打 /claim 一律 400「工单已经结束」，
+    // 而对手用 /review + approve_take 在创建后 237ms 就接走了；我们 106ms 就出手却打错门。
+    // 核实还没回来时先按 /claim 打（默认），一旦核实到 PENDING_REVIEW 立刻切 /review。
+    const useReview = tab === "review" || state.status === "PENDING_REVIEW";
     const armed = readWarm();
+    // /review 是「先验码」接口：每一发都消耗这张题——连 400「不在待审核状态」都烧，
+    // 服务端先验码、验完才查状态。所以 /review 一发就立即作废这张题，让下一发取池里下一张；
+    // 否则并发发都读同一张 pool[0]，第一发 400 就把唯一的题烧了，后面全 428。
+    // （burnWarm 按 id 幂等，响应处理里再 burn 一次无副作用。）
+    if (useReview && armed?.id) burnWarm(armed.id);
     // 空炮照样继续铺栅格（404 免费），但必须同时补弹：风暴整个窗口只有 1.6 秒，
     // 5 秒一次的常规轮换根本来不及，等 428 再解就必然输给对手的 46–55ms。
     if (!armed) void warmUp(true);
@@ -547,12 +558,6 @@
     const shotSince = shotAt - state.startedAt;
     state.inflight++;
     let response = null, payload = null, status = 0;
-    // 需核对走 /claim；待审核走 /review + approve_take（与网站前端协议一致）。
-    // 接口按「工单状态」选，不按标签页选。
-    // 实测 2026-12-11 17:20：PENDING_REVIEW 状态的单打 /claim 一律 400「工单已经结束」，
-    // 而对手用 /review + approve_take 在创建后 237ms 就接走了；我们 106ms 就出手却打错门。
-    // 核实还没回来时先按 /claim 打（默认），一旦核实到 PENDING_REVIEW 立刻切 /review。
-    const useReview = tab === "review" || state.status === "PENDING_REVIEW";
     const path = "/api/admin/tickets/" + state.id + (useReview ? "/review" : "/claim");
     const body = { ...(useReview ? { action: "approve_take" } : {}),
       ...(armed ? { captchaId: armed.id, captchaAnswer: armed.answer } : {}) };
