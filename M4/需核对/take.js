@@ -1134,6 +1134,19 @@
 
   lifecycle.listen(window, "message", event => {
     if (event.source !== window || event.origin !== location.origin) return;
+    if (event.data?.grabAssistant === "direct-claim-ok") {
+      const id = String(event.data.ticketId || "");
+      const no = String(event.data.ticketNo || ("ID" + id));
+      note("direct-claim-ok", { ticketNo: no, reason: "MAIN 直发 /claim 成功" });
+      globalThis.grabAssistantClaimConfirmed?.();
+      globalThis.grabAssistantResumePending?.();
+      try { chrome.runtime.sendMessage({ action: "claimConfirmed", ticketNo: no, ticketId: id }).catch(() => {}); } catch {}
+      return;
+    }
+    if (event.data?.grabAssistant === "direct-claim-429") {
+      globalThis.grabAssistantPauseClaims?.("MAIN 直发撞限流，按 60 秒暂停");
+      return;
+    }
     if (event.data?.grabAssistant === "live-signal-" + globalThis.grabAssistantQueue.tab) {
       const id = event.data.ticketId;
       if (/^[1-9]\d{0,15}$/.test(String(id))) {

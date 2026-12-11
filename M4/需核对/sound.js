@@ -2,6 +2,50 @@
 (() => {
   // 原始事件留档：queue 事件到底带不带工单 ID，靠这份数据判定（只留最近 40 条）。
   const RAW = (window.__grabAssistantLiveRaw = window.__grabAssistantLiveRaw || []);
+  // MAIN 直发：收到队列事件后，不等 ISOLATED 派发（省 ~47ms postMessage 往返），
+  // 直接查最新单 ID + 读预解题 + 打 /claim。只打 /claim：
+  //   · MANUAL_REVIEW（0-lag「挽风」直提单）→ 200 直接赢；
+  //   · PENDING_REVIEW → 400「工单已经结束」免费，交给 ISOLATED 风暴走 /review。
+  // 新鲜度检查（8 秒内创建）防止误接「别人做过、后来放开」的老单。
+  // 失败静默，绝不影响页面；撞 429/503 通知 ISOLATED 全局暂停。
+  const WARM_POOL_KEY = "grab-assistant-warm-pool-v1";
+  const directClaim = async () => {
+    try {
+      const res = await fetch("/api/admin/tickets?limit=1", {
+        credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
+      if (!res.ok) return;
+      const data = await res.json();
+      const item = (data && (data.items || data.data || data.tickets || []))[0];
+      const id = String(item?.id ?? "");
+      if (!/^[1-9]\d{0,15}$/.test(id)) return;
+      const created = Date.parse(String(item.createdAt || ""));
+      if (!Number.isFinite(created) || Date.now() - created > 8000) return;
+      let warm = null;
+      try {
+        const pool = JSON.parse(localStorage.getItem(WARM_POOL_KEY) || "[]");
+        warm = (Array.isArray(pool) ? pool : []).find(v => v && typeof v.id === "string" && v.id &&
+          typeof v.answer === "string" && v.answer && Number.isFinite(v.at) && Date.now() - v.at <= 55000) || null;
+      } catch { warm = null; }
+      const body = warm ? { captchaId: warm.id, captchaAnswer: warm.answer } : {};
+      const r = await fetch("/api/admin/tickets/" + id + "/claim", {
+        method: "POST", credentials: "same-origin", cache: "no-store",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body)
+      });
+      if (r.status === 200) {
+        if (warm?.id) {
+          try {
+            const pool = JSON.parse(localStorage.getItem(WARM_POOL_KEY) || "[]");
+            localStorage.setItem(WARM_POOL_KEY, JSON.stringify((Array.isArray(pool) ? pool : []).filter(v => v.id !== warm.id)));
+          } catch {}
+        }
+        const ticketNo = String(item.ticketNo || item.no || ("ID" + id));
+        window.postMessage({ grabAssistant: "direct-claim-ok", ticketId: id, ticketNo }, location.origin);
+      } else if (r.status === 429 || r.status === 503) {
+        window.postMessage({ grabAssistant: "direct-claim-429" }, location.origin);
+      }
+    } catch { /* 静默，绝不影响页面 */ }
+  };
   const onLive = event => {
     try {
       const d = event?.detail || {};
@@ -14,6 +58,7 @@
     const detail = event?.detail || {};
     if (detail.type === "queue") {
       window.postMessage({ grabAssistant: "queue-event-check", ticketId: detail.ticketId ?? null }, location.origin);
+      void directClaim();
       return;
     }
     // 其它实时事件（ticket / message / typing ...）带工单ID：只上报线索，不触发查单。
