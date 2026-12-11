@@ -1,6 +1,14 @@
 "use strict";
 (() => {
+  // 原始事件留档：queue 事件到底带不带工单 ID，靠这份数据判定（只留最近 40 条）。
+  const RAW = (window.__grabAssistantLiveRaw = window.__grabAssistantLiveRaw || []);
   const onLive = event => {
+    try {
+      const d = event?.detail || {};
+      RAW.push({ at: Date.now(), type: String(d.type || ""), keys: Object.keys(d).join(","),
+        json: JSON.stringify(d).slice(0, 400) });
+      if (RAW.length > 40) RAW.shift();
+    } catch { /* 留档失败不影响主流程 */ }
     const url = new URL(location.href);
     if (url.pathname.replace(/\/$/, "") !== "/admin/queue" || url.searchParams.get("tab") !== "check") return;
     const detail = event?.detail || {};

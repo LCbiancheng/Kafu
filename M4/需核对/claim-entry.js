@@ -179,6 +179,7 @@
     } catch { return null; }
   }
   const preArmed = new Map();
+  const probed = new Set();   // 每个 ID 只记一次 prearm-probe
   globalThis.grabAssistantPreArm = function (id, options = {}) {
     const key = String(id ?? "");
     if (!/^[1-9]\d{0,15}$/.test(key)) return false;
@@ -197,6 +198,12 @@
         if (storm && storm.id === key) return;
         const detail = await detailWithSkew(key);
         if (detail) {
+          if (!probed.has(key)) {
+            probed.add(key);
+            globalThis.grabAssistantRecord?.("prearm-probe", { queue: tab, ticketNo: String(detail.ticketNo || ("ID" + key)),
+              text: "assigned=" + String(detail.assignedAdminId) + " status=" + String(detail.status || "").slice(0, 18) +
+                " queued=" + (detail.queuedAt ? "有" : "无") + " 嗅到后 " + (Date.now() - startedAt) + "ms" });
+          }
           if (detail.assignedAdminId != null) {
             globalThis.grabAssistantRecord?.("prearm-skip", { queue: tab, ticketNo: String(detail.ticketNo || ("ID" + key)),
               reason: "嗅到的单已有负责人，按规则不抢" });
@@ -531,15 +538,15 @@
     state.inflight--;
     const rtt = Date.now() - shotAt;
     state.last = { status, at: shotAt, since: shotSince, ms: rtt, armed: Boolean(armed) };
-    if (state !== storm || state.stopped) return;
     const code = String(payload?.code || "");
-    // 标定探针：前 6 发不论成败都记一条（404 也只多一行日志，不发额外请求），
-    // 目的是把「400/404（还不能接）→ 428（可接但要验证码）→ 200」的翻转时刻钉到毫秒。
-    if (shotNo <= 6) {
+    // 探针必须先落盘、再判断是否收兵：2026-12-11 20:24 那单就因为在收兵后才处理响应，
+    // 整场风暴的结果一条都没留下，事后无法定位。现在前 8 发无论风暴是否已停都会记录。
+    if (shotNo <= 8) {
       globalThis.grabAssistantRecord?.("storm-probe", { queue: tab, ticketNo: state.label,
         text: "#" + shotNo + " +" + shotSince + "ms " + status + " " + (code || "-") +
           " rtt=" + rtt + "ms" + (armed ? " 带题" : " 空炮") + (useReview ? " 审核" : " 核对") });
     }
+    if (state !== storm || state.stopped) return;
     // 只在「值得记」的结果上写一行，避免 30 发把活动日志刷爆。
     if (![404, -1].includes(status) && !(status === 400 && !code)) {
       globalThis.grabAssistantRecord?.("storm-shot", { queue: tab, ticketNo: state.label,

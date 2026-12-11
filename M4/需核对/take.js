@@ -522,7 +522,7 @@
           recordQueueLag(item);
           note("new-item", { ticketNo: label,
             text: ("claimable=" + String(item?.claimable) + " assigned=" + String(item?.assignedAdminId ?? "null") +
-              " queued=" + stamp(item?.queuedAt) + " created=" + stamp(item?.createdAt) + " claimed=" + stamp(item?.claimedAt)).slice(0, 150) });
+              " queued=" + stamp(item?.queuedAt) + " created=" + stamp(item?.createdAt) + " claimed=" + stamp(item?.claimedAt)).slice(0, 230) });
         }
         state.domKnownNumbers.add(label);
         state.domPendingNumbers.delete(label);
