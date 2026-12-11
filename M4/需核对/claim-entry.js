@@ -77,7 +77,7 @@
   // 只做缓存、不自动开火（自动开火放大了误打老单的风险），事件到达时命中缓存就省掉反查。
   let prewarmCache = null;                 // { id, createdAt, at }
   let prewarmAt = 0, prewarming = false;
-  let prewarmGap = 100;                    // 高频轮询：独立于 SSE，100ms 探测一次（2 核 2G 可承受，实测 26 发/秒无限流）
+  let prewarmGap = 50;                     // 极致高频轮询：独立于 SSE，50ms 探测一次（20 发/秒，2 核 2G 可承受）
   let prewarmFiredId = null;               // 轮询直发去重：同一 ID 只开火一次
   globalThis.grabAssistantPrewarm = async function () {
     if (prewarming || running || globalThis.grabAssistantStormActive?.() || watchingEntry) return;
@@ -93,6 +93,8 @@
       const created = Date.parse(String(ticket.createdAt || ""));
       if (!/^[1-9]\d{0,15}$/.test(id) || !Number.isFinite(created)) return;
       prewarmCache = { id, createdAt: created, at: Date.now() };
+      // 镜像到 localStorage，供 MAIN 世界 sound.js 直发复用，省掉一次 35ms 反查。
+      try { localStorage.setItem("grab-assistant-prewarm-cache-v1", JSON.stringify(prewarmCache)); } catch {}
       // 轮询直发：8 秒内创建的新单（且没为这个 ID 开过火），立刻按 ID 开火，不等 SSE。
       // SSE 广播有 +17~150ms 波动；轮询直发把「挽风」直提单的第一发稳定在 ~+100ms 内。
       if (Date.now() - created <= 8000 && id !== prewarmFiredId) {
@@ -1033,10 +1035,10 @@
   // 「接下一单」第一次尝试就能带上答案（约 24–40ms），而不是先吃 428 再等重试。
   // 额度守卫：10 分钟最多 20 次（约 8 次/5 分钟，远低于实测约 20 次/5 分钟的限流线），429 时按 Retry-After 停手。
   if (typeof lifecycle.setInterval === "function") lifecycle.setInterval(warmUp, 5000);
-  // ID 预热节奏：100ms 一次（独立于 SSE 广播，探测到新单立刻直发）。
-  // tickets?limit=1 实测 26 发/秒无限流，10 发/秒留足余量；2 核 2G 扛得住。
+  // ID 预热节奏：50ms 一次（极致：独立于 SSE 广播，探测到新单立刻直发）。
+  // tickets?limit=1 实测 26 发/秒无限流，20 发/秒留足余量；2 核 2G 扛得住。
   if (typeof lifecycle.setInterval === "function") {
-    lifecycle.setInterval(() => { void globalThis.grabAssistantPrewarm(); }, 100);
+    lifecycle.setInterval(() => { void globalThis.grabAssistantPrewarm(); }, 50);
   }
   globalThis.grabAssistantPrepareClaimCaptcha = function () {
     if (!WARM_CAPTCHA || running || !lifecycle.alive()) return false;

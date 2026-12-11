@@ -11,12 +11,24 @@
   const WARM_POOL_KEY = "grab-assistant-warm-pool-v1";
   const directClaim = async () => {
     try {
-      const res = await fetch("/api/admin/tickets?limit=1", {
-        credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
-      if (!res.ok) return;
-      const data = await res.json();
-      const item = (data && (data.items || data.data || data.tickets || []))[0];
-      const id = String(item?.id ?? "");
+      // 先读 ISOLATED 每 50ms 镜像的预热缓存：命中就省掉一次 35ms 反查。
+      let item = null;
+      try {
+        const c = JSON.parse(localStorage.getItem("grab-assistant-prewarm-cache-v1") || "null");
+        if (c && /^[1-9]\d{0,15}$/.test(String(c.id)) && Number.isFinite(c.at) && Number.isFinite(c.createdAt) &&
+            Date.now() - c.at < 400 && Date.now() - c.createdAt < 8000) {
+          item = { id: String(c.id), createdAt: new Date(c.createdAt).toISOString() };
+        }
+      } catch { item = null; }
+      if (!item) {
+        const res = await fetch("/api/admin/tickets?limit=1", {
+          credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
+        if (!res.ok) return;
+        const data = await res.json();
+        item = (data && (data.items || data.data || data.tickets || []))[0] || null;
+      }
+      if (!item) return;
+      const id = String(item.id ?? "");
       if (!/^[1-9]\d{0,15}$/.test(id)) return;
       const created = Date.parse(String(item.createdAt || ""));
       if (!Number.isFinite(created) || Date.now() - created > 8000) return;
