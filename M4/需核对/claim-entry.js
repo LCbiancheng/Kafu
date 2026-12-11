@@ -464,6 +464,9 @@
         }
         state.number = String(detail.ticketNo || state.number || "");
         state.status = String(detail.status || "");
+        // 起跑时状态未知只备了 1 张；这里确认是 PENDING_REVIEW 就补到 3 张
+        // （/review 每发烧一张题）。armCaptcha 内部有 arming 上限，重复调用不会多备。
+        if (state.status === "PENDING_REVIEW") globalThis.grabAssistantArmCaptcha?.(3);
         state.verified = true;
         globalThis.grabAssistantRecord?.("storm-verified", { queue: tab, ticketNo: state.label,
           text: "assigned=null queued=" + (detail.queuedAt ? "有" : "无") + " status=" + String(detail.status || "").slice(0, 20) });
@@ -661,9 +664,11 @@
     void verifyStormTarget(state);
     // A 探针：并行观测 review.shots/minShots/status 变化，定案"可审"门（只读 GET，不烧题）。
     void watchReview(state);
-    // 事件触发的并行备弹：开火前把弹药池填到 3 张（每张约 24ms 取题 + 40–70ms 识图）。
-    // 同一张题能在整串风暴里反复用，所以「手里至少有一张」就是赢的前提；没有就只能空炮等 428。
-    globalThis.grabAssistantArmCaptcha?.(3);
+    // 事件触发的并行备弹：开火前把弹药池填满。
+    // /claim 的 404/409/400 不烧题，只需首发有 1 张即可；备 3 张会把 1 vCPU 的 OCR 打满、
+    // 拖慢首发（实测 32ms）并多耗令牌（把轮换从 50s 拖到 180s、题变过期）。
+    // 所以只有明确 PENDING_REVIEW（/review 每发烧一张）才备 3 张，其余只备 1 张。
+    globalThis.grabAssistantArmCaptcha?.(state.status === "PENDING_REVIEW" ? 3 : 1);
     for (const offset of schedule) {
       const wait = Math.max(0, startedAt + offset - Date.now());
       const timer = setTimeout(() => { state.timers.delete(timer); void stormShot(state); }, wait);
