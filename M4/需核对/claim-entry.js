@@ -134,10 +134,12 @@
       if (ticket.queuedAt) {
         globalThis.grabAssistantRecord?.("entry-watch", { queue: tab, ticketNo: String(ticket.ticketNo || ("ID" + id)),
           reason: "列表里已是入队状态，立即开火", text: "检测耗时 " + (Date.now() - started) + "ms" });
-        return globalThis.grabAssistantEntryStorm?.(id, { startedAt: Date.now(), reason: "0-lag" }) || false;
+        return globalThis.grabAssistantEntryStorm?.(id, { startedAt: Date.now(), reason: "0-lag",
+          status: String(ticket.status || "") }) || false;
       }
       // 还没入队：从「现在」起算铺满 0–1600ms；created→queued 的实测分布就是从创建时刻起算的。
-      const fired = globalThis.grabAssistantEntryStorm?.(id, { startedAt: started, reason: "盯新单" }) || false;
+      const fired = globalThis.grabAssistantEntryStorm?.(id, { startedAt: started, reason: "盯新单",
+        status: String(ticket.status || "") }) || false;
       if (!fired) return false;
       // 核实循环只负责「该不该继续打」，命中与否由风暴自己判。
       while (Date.now() - started < timeoutMs && globalThis.grabAssistantStormActive?.()) {
@@ -224,13 +226,15 @@
             // 已经入队：从「现在」立刻开火，不再等。
             globalThis.grabAssistantRecord?.("prearm-fire", { queue: tab, ticketNo: String(detail.ticketNo || ("ID" + key)),
               reason: "嗅到的单已入队，立即连发", text: "嗅到→开火 " + (Date.now() - startedAt) + "ms" });
-            void globalThis.grabAssistantEntryStorm?.(key, { startedAt: Date.now(), reason: "prearm 已入队" });
+            void globalThis.grabAssistantEntryStorm?.(key, { startedAt: Date.now(), reason: "prearm 已入队",
+              status: String(detail.status || "") });
             return;
           }
           globalThis.grabAssistantRecord?.("prearm-fire", { queue: tab, ticketNo: String(detail.ticketNo || ("ID" + key)),
             reason: "按创建时刻对齐连发", text: "嗅到→开火 " + (Date.now() - startedAt) + "ms，锚点偏差 " +
               (stormSkewMs == null ? "未知" : Math.round(anchor - startedAt) + "ms") });
-          void globalThis.grabAssistantEntryStorm?.(key, { startedAt: anchor, reason: "prearm 对齐创建时刻" });
+          void globalThis.grabAssistantEntryStorm?.(key, { startedAt: anchor, reason: "prearm 对齐创建时刻",
+            status: String(detail.status || "") });
           return;
         }
         await new Promise(resolve => setTimeout(resolve, 25));
@@ -469,6 +473,32 @@
     }
   }
 
+  // A 探针：风暴期间观测详情里的 review.shots/minShots/status，定案「可审」门——
+  // PENDING_REVIEW 单到底要等买家传几张截图（shots 是否要 >= minShots）、approve_take 能否免截图。
+  // 只读 GET，不消耗验证码；状态变化才记，最多 8 条，避免刷爆活动日志。
+  async function watchReview(state) {
+    let lastKey = null, logged = 0;
+    for (let attempt = 0; attempt < 30 && state === storm && !state.stopped; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      if (state !== storm || state.stopped) return;
+      const detail = await fetchJson("/api/admin/tickets/" + state.id);
+      if (!detail || !detail.review || typeof detail.review !== "object") continue;
+      const shots = Number(detail.review.shots);
+      const minShots = Number(detail.review.minShots);
+      const rstatus = String(detail.review.status || "");
+      const key = shots + "/" + minShots + "/" + rstatus;
+      if (key === lastKey) continue;
+      lastKey = key;
+      if (logged++ < 8) {
+        globalThis.grabAssistantRecord?.("review-probe", { queue: tab, ticketNo: state.label,
+          text: "shots=" + shots + "/" + minShots + " review.status=" + rstatus +
+            " ticket.status=" + String(detail.status || "").slice(0, 18) +
+            " queued=" + (detail.queuedAt ? "有" : "无") +
+            " 起跑后 " + (Date.now() - state.startedAt) + "ms" });
+      }
+    }
+  }
+
   function stormImmediate(state, delay) {
     if (state !== storm || state.stopped) return;
     if (state.immediate >= STORM_IMMEDIATE_MAX) return;
@@ -616,13 +646,16 @@
       Array.isArray(options.schedule) && options.schedule.length ? options.schedule : defaultStormOffsets(),
       budget);
     if (!schedule.length) return false;
-    const state = storm = { id: key, label: "ID" + key, number: "", status: "", startedAt, schedule,
+    const state = storm = { id: key, label: "ID" + key, number: "", status: String(options.status || ""), startedAt, schedule,
       sent: 0, skipped: 0, inflight: 0, immediate: 0, wins: 0, stopped: false, verified: false,
       timers: new Set(), last: null };
     globalThis.grabAssistantRecord?.("storm-start", { queue: tab, ticketNo: state.label,
       reason: "按 ID 连发，" + schedule.length + " 发，" + String(options.reason || "").slice(0, 40),
-      text: "schedule=" + schedule.slice(0, 10).join(",") + (schedule.length > 10 ? ",…" : "") });
+      text: "schedule=" + schedule.slice(0, 10).join(",") + (schedule.length > 10 ? ",…" : "") +
+        " status=" + (state.status || "-") });
     void verifyStormTarget(state);
+    // A 探针：并行观测 review.shots/minShots/status 变化，定案"可审"门（只读 GET，不烧题）。
+    void watchReview(state);
     // 事件触发的并行备弹：开火前把弹药池填到 3 张（每张约 24ms 取题 + 40–70ms 识图）。
     // 同一张题能在整串风暴里反复用，所以「手里至少有一张」就是赢的前提；没有就只能空炮等 428。
     globalThis.grabAssistantArmCaptcha?.(3);
