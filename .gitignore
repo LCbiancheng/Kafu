@@ -8,3 +8,6 @@ Thumbs.db
 *.pem
 *.key
 node_modules/
+
+归档/
+*.app

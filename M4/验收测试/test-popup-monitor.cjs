@@ -1,0 +1,22 @@
+const vm=require('node:vm'),assert=require('node:assert/strict'),{readSource}=require('./paths.cjs');
+function fixture(tab,{missing=false,login=false,disconnected=false,recoveryState}={}){
+ const elements={},timers=new Map(),sent=[],copies=[],ports=[],updates=[];let readyMessage;let seq=0,saved={recentActivity:[{phase:'baseline',at:100,version:'4.5.3'}]};
+ const url='https://kefu.ttzzaaww.shop/admin/queue?tab='+tab,rows=missing?[]:[{id:1,url,lastAccessed:4}];
+ const element=id=>elements[id]??=( {textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){this.listeners[type]=fn;}} );
+ const chrome={runtime:{onMessage:{addListener:fn=>readyMessage=fn},getManifest:()=>({version:'4.5.6'}),lastError:null,sendMessage:async message=>{sent.push(message);if(login)return{error:'login'};if(!rows.length)rows.push({id:8,url});return{tabId:rows[0].id,...(recoveryState?{recovery:{state:recoveryState}}:{})};}},tabs:{query:async()=>rows.map(r=>({...r})),onUpdated:{addListener:fn=>updates.push(fn)},connect(id){const p={id,onMessage:{addListener:fn=>p.message=fn},onDisconnect:{addListener:fn=>p.disconnected=fn},disconnect(){p.disconnected?.();}};ports.push(p);return p;},sendMessage:async id=>{if(disconnected)throw Error('invalidated');return{status:'watching',contentVersion:'4.5.6',lastSuccessAt:1234};}},storage:{local:{get:async defaults=>({...defaults,...saved}),set:async s=>Object.assign(saved,s)},onChanged:{addListener(){}}}};
+ const scope=vm.createContext({chrome,document:{getElementById:element},navigator:{clipboard:{writeText:async value=>copies.push(JSON.parse(value))}},URL,Date,Intl,console,setTimeout:(fn,ms)=>{const id=++seq;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});
+ for(const name of ['scope.js','popup.js'])vm.runInContext(readSource(tab,name),scope);
+ return{element,rows,sent,copies,ports,scope,timers,ready:()=>readyMessage?.({action:"monitorPageReady",tabId:rows[0].id,version:"4.5.6"}),setRecords:r=>saved.recentActivity=r,settle:async()=>{for(let i=0;i<40;i++)await Promise.resolve();},copy:()=>element('copy-activity').listeners.click()};
+}
+(async()=>{for(const tab of ['check','review']){
+ let f=fixture(tab,{missing:true});await f.settle();assert.equal(f.sent.length,1);assert.equal(f.sent[0].action,'ensureMonitorQueue');assert.equal(f.ports[0].id,8);assert(!f.element('status').textContent.includes('自动模式已开启，对下一张新单生效'));
+ f.ports[0].message({status:'watching',tab,contentVersion:'4.5.6',lastAttemptAt:Date.now(),lastSuccessAt:Date.now()});assert.equal(f.element('monitor-state').textContent,'正在监控新单');
+ f.setRecords([{phase:'baseline',at:999,version:'4.5.6'}]);await f.copy();const d=f.copies[0];assert.equal(d.records[0].version,'4.5.6','copy must reread current storage');assert.equal(d.monitor.matchingTabCount,1);assert.equal(d.monitor.tabs[0].report.contentVersion,'4.5.6');assert(d.exportedAt);assert.equal(d.monitor.state,'正在监控新单');
+ f.element('auto').checked=false;await f.element('auto').listeners.change();assert(f.element('status').textContent.includes('队列监控仍运行'));
+ f.ports[0].message({status:'watching',tab,contentVersion:'4.5.3'});assert.equal(f.element('monitor-state').textContent,'页面版本不一致，请刷新队列网页');
+ f=fixture(tab,{missing:true,login:true});await f.settle();assert.equal(f.element('monitor-state').textContent,'需要重新登录客服后台');await f.copy();assert.equal(f.copies[0].monitor.matchingTabCount,0);
+ f=fixture(tab,{disconnected:true});await f.settle();f.ports[0].disconnected();await f.copy();assert.equal(f.copies[0].monitor.tabs[0].connected,false);assert(f.copies[0].monitor.tabs[0].error.includes('刷新'));
+ f=fixture(tab,{recoveryState:'reloaded'});await f.settle();f.ports[0].disconnected();await f.settle();assert.equal(f.sent.length,1);assert.equal(f.sent[0].action,'ensureMonitorQueue');assert.equal(f.element('monitor-state').textContent,'正在自动恢复监控页…');f.ready();await f.settle();assert.equal(f.ports.length,2);f.ports[1].message({status:'watching',tab,contentVersion:'4.5.6',lastAttemptAt:Date.now()});assert.equal(f.element('monitor-state').textContent,'正在监控新单');
+ f=fixture(tab,{recoveryState:'blocked'});await f.settle();f.ports[0].disconnected();await f.settle();assert.equal(f.element('monitor-state').textContent,'监控页尚未连接');assert.equal(f.sent.length,1,'failed recovery must not loop');
+ console.log(tab,'PASS popup missing-page background restore, login/disconnect status, version mismatch and live snapshot + fresh historical export');
+}})().catch(e=>{console.error(e);process.exitCode=1;});

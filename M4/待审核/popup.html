@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>待审核助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1>待审核助手</h1>
+  <p id="build-version"></p>
+  <section aria-label="队列监控">
+    <h2>待审核队列监控</h2>
+    <p id="monitor-state" role="status">正在连接当前标签页…</p>
+    <p id="monitor-detail"></p>
+    <dl>
+      <dt>最近查询成功</dt><dd id="last-check">—</dd>
+      <dt>最近点击接手</dt><dd id="last-opened">—</dd>
+    </dl>
+  </section>
+  <button id="open-queue" type="button">打开待审核监控页</button>
+  <p>保持对应队列标签页打开，可与另一个助手同时运行。</p>
+  <h2>接单验证</h2>
+  <label><input type="checkbox" id="auto" disabled> 自动识别算术题并接单</label>
+  <p>开启后，仅处理扩展为新单打开的验证框。题目在本地识别，识别不清时转为手动。</p>
+  <p id="status" role="status">正在读取设置…</p>
+  <section aria-label="运行记录">
+    <h2>最近历史记录</h2>
+    <p>历史事件不代表当前仍在监控，请以上方监控状态为准。</p>
+    <p id="activity-latest">暂无记录，重新加载并刷新队列页后开始记录。</p>
+    <button id="copy-activity" type="button">复制运行记录</button>
+    <p id="activity-status" role="status"></p>
+  </section>
+  <script src="scope.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
