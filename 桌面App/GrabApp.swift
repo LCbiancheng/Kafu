@@ -128,7 +128,8 @@ final class Model: ObservableObject {
         busy = true
         banner = nil
         let remote = "python3 /home/ubuntu/grab/app_backend.py \(action)"
-        let args = ["-p", "liu03260597", "ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=15",
+        let args = ["-p", "liu03260597", "ssh", "-o", "StrictHostKeyChecking=no",
+                    "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=15",
                     "-o", "ServerAliveInterval=5", host, remote]
         Task.detached(priority: .userInitiated) {
             let result = Self.shell("/opt/homebrew/bin/sshpass", args)
