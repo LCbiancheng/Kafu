@@ -524,8 +524,11 @@
     // 状态未知时（核实还没回来）交替打两种接口：奇数发 /claim、偶数发 /review。
     // 实测核实要 160–190ms（服务器繁忙时更久），等它回来第一枪早就打空了；
     // 交替可以把"打对接口"的时刻从 +180ms 提前到 +20ms，打错的那些是免费 400。
+    // 奇数发（第 1 发）先打 /review：PENDING_REVIEW 单需要 approve_take，
+    // 这类单和对手的差距只有几十毫秒（20:05 那单我们起跑只早 41ms），不能等到第 2 发。
+    // 打错时是免费 400，不影响立刻切 /claim。
     const useReview = tab === "review" || state.status === "PENDING_REVIEW" ||
-      (!state.status && shotNo % 2 === 0);
+      (!state.status && shotNo % 2 === 1);
     const path = "/api/admin/tickets/" + state.id + (useReview ? "/review" : "/claim");
     const body = { ...(useReview ? { action: "approve_take" } : {}),
       ...(armed ? { captchaId: armed.id, captchaAnswer: armed.answer } : {}) };
