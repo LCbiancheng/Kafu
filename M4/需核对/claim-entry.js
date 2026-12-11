@@ -179,6 +179,7 @@
     } catch { return null; }
   }
   const preArmed = new Map();
+  const probed = new Set();   // 每个 ID 只记一次 prearm-probe，避免刷屏
   globalThis.grabAssistantPreArm = function (id, options = {}) {
     const key = String(id ?? "");
     if (!/^[1-9]\d{0,15}$/.test(key)) return false;
@@ -197,6 +198,12 @@
         if (storm && storm.id === key) return;
         const detail = await detailWithSkew(key);
         if (detail) {
+          if (!probed.has(key)) {
+            probed.add(key);
+            globalThis.grabAssistantRecord?.("prearm-probe", { queue: tab, ticketNo: String(detail.ticketNo || ("ID" + key)),
+              text: "assigned=" + String(detail.assignedAdminId) + " status=" + String(detail.status || "").slice(0, 18) +
+                " queued=" + (detail.queuedAt ? "有" : "无") + " 嗅到后 " + (Date.now() - startedAt) + "ms" });
+          }
           if (detail.assignedAdminId != null) {
             globalThis.grabAssistantRecord?.("prearm-skip", { queue: tab, ticketNo: String(detail.ticketNo || ("ID" + key)),
               reason: "嗅到的单已有负责人，按规则不抢" });
@@ -397,22 +404,19 @@
   //     对手稳定在入队后 46–55ms 完成，等价于他们的请求在入队后 0–10ms 就到达了。
   // 所以：把「按 ID 的 claim」按 14ms 间隔铺在入队时刻附近，并发发射、不等上一发响应。
   // 失败免费，成功立停；409 / 已结束 / 限流立即收兵。
-  const STORM_GAP_MS = 31;
+  const STORM_GAP_MS = 20;
   const STORM_INFLIGHT = 4;
   const STORM_MAX_SHOTS = 30;
   const STORM_IMMEDIATE_MAX = 6;
   let storm = null;
 
-  // 无洞均匀栅格，从 0 铺到 899ms（31ms × 30 发）。
-  // 教训（2026-12-11 17:20 那单，被无感拿走）：旧表是 0,14,28 + 420–940，
-  // 中间有 392ms 的空档；那单的「可接时刻」在创建后 ~237ms，正好掉进洞里，
-  // 我们下一发排在 +420ms，比无感晚 90ms，直接丢单。
-  // 现在改为全程均匀：最坏延迟 31ms，加上 35ms 往返，仍在对手 ~60ms 的完成时间内。
-  // 起跑由 ID 预热保证（实测能比入队早 131ms 开火），所以把 0 也纳入栅格，
-  // 不再单独给 0-lag 开小灶——第一发本来就是 0。
+  // 无洞均匀栅格：0–580ms，20ms 一发，共 30 发。
+  // 依据：实测「可接时刻」全部落在 200–370ms（4 个样本），0–580 已覆盖 + 55% 余量；
+  // 20ms 栅格把最坏延迟从 31ms 压到 20ms，发数不变（仍 30 发，不增加任何请求量）。
+  // 超过 580ms 才放行的单，靠 428 触发的立即补射兜底（stormImmediate）。
   function defaultStormOffsets() {
     const out = [];
-    for (let t = 0; t <= 899; t += STORM_GAP_MS) out.push(t);
+    for (let t = 0; t <= 580; t += STORM_GAP_MS) out.push(t);
     return out;
   }
   // 额度不够时按「均匀抽稀」保留，而不是砍掉尾部：

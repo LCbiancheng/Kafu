@@ -522,7 +522,7 @@
           recordQueueLag(item);
           note("new-item", { ticketNo: label,
             text: ("claimable=" + String(item?.claimable) + " assigned=" + String(item?.assignedAdminId ?? "null") +
-              " queued=" + stamp(item?.queuedAt) + " created=" + stamp(item?.createdAt) + " claimed=" + stamp(item?.claimedAt)).slice(0, 150) });
+              " queued=" + stamp(item?.queuedAt) + " created=" + stamp(item?.createdAt) + " claimed=" + stamp(item?.claimedAt)).slice(0, 230) });
         }
         state.domKnownNumbers.add(label);
         state.domPendingNumbers.delete(label);
@@ -1178,8 +1178,11 @@
       // 能把 20ms 的栅格铺满整个实测窗口，而不像 next 那样每一发都要烧一张题。
       if (globalThis.grabAssistantGuardMode?.() === "off" && Date.now() >= sharedNotBefore &&
           !globalThis.grabAssistantClaimPaused?.()) {
+        // 主路径：原子领单，不需要工单 ID，事件到达即开火（实测往返 24–28ms）。
+        // 守护关闭 = 队列里没有空闲单，所以它只可能领到刚进来的这张新单，不会碰到老单。
+        // 与 ID 风暴并行：next 先打 2 发，风暴随后铺 20ms 栅格；谁先命中谁停。
+        void globalThis.grabAssistantClaimNext?.({ attempts: 2, gapMs: 70 });
         void Promise.resolve(globalThis.grabAssistantWatchEntry?.()).then(fired => {
-          // 盯不到（例如 tickets?limit=1 没返回新单）时才退回「接下一单」盲打。
           if (fired) return;
           if (globalThis.grabAssistantStormActive?.()) return;
           const delays = grabAssistantLagDelays();
