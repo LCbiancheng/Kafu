@@ -26,8 +26,6 @@
   // 这样既不碰别人的单，也不会因为间隔太久被别人抢走。
   const HINT_FRESH_MS = 5000;
   let hintChecking = false;
-  // 只读：池里现在有几张可用的题（给 next 兜底判断用，避免它把最后一张烧掉）。
-  globalThis.grabAssistantWarmPool = function () { return readPool().length; };
   globalThis.grabAssistantHasWarm = function () {
     const warm = readWarm();
     return Boolean(warm && Date.now() - warm.at < WARM_TTL_MS);
@@ -181,7 +179,6 @@
     } catch { return null; }
   }
   const preArmed = new Map();
-  const probed = new Set();   // 每个 ID 只记一次 prearm-probe，避免刷屏
   globalThis.grabAssistantPreArm = function (id, options = {}) {
     const key = String(id ?? "");
     if (!/^[1-9]\d{0,15}$/.test(key)) return false;
@@ -200,12 +197,6 @@
         if (storm && storm.id === key) return;
         const detail = await detailWithSkew(key);
         if (detail) {
-          if (!probed.has(key)) {
-            probed.add(key);
-            globalThis.grabAssistantRecord?.("prearm-probe", { queue: tab, ticketNo: String(detail.ticketNo || ("ID" + key)),
-              text: "assigned=" + String(detail.assignedAdminId) + " status=" + String(detail.status || "").slice(0, 18) +
-                " queued=" + (detail.queuedAt ? "有" : "无") + " 嗅到后 " + (Date.now() - startedAt) + "ms" });
-          }
           if (detail.assignedAdminId != null) {
             globalThis.grabAssistantRecord?.("prearm-skip", { queue: tab, ticketNo: String(detail.ticketNo || ("ID" + key)),
               reason: "嗅到的单已有负责人，按规则不抢" });
@@ -406,19 +397,22 @@
   //     对手稳定在入队后 46–55ms 完成，等价于他们的请求在入队后 0–10ms 就到达了。
   // 所以：把「按 ID 的 claim」按 14ms 间隔铺在入队时刻附近，并发发射、不等上一发响应。
   // 失败免费，成功立停；409 / 已结束 / 限流立即收兵。
-  const STORM_GAP_MS = 20;
+  const STORM_GAP_MS = 31;
   const STORM_INFLIGHT = 4;
   const STORM_MAX_SHOTS = 30;
   const STORM_IMMEDIATE_MAX = 6;
   let storm = null;
 
-  // 无洞均匀栅格：0–580ms，20ms 一发，共 30 发。
-  // 依据：实测「可接时刻」全部落在 200–370ms（4 个样本），0–580 已覆盖 + 55% 余量；
-  // 20ms 栅格把最坏延迟从 31ms 压到 20ms，发数不变（仍 30 发，不增加任何请求量）。
-  // 超过 580ms 才放行的单，靠 428 触发的立即补射兜底（stormImmediate）。
+  // 无洞均匀栅格，从 0 铺到 899ms（31ms × 30 发）。
+  // 教训（2026-12-11 17:20 那单，被无感拿走）：旧表是 0,14,28 + 420–940，
+  // 中间有 392ms 的空档；那单的「可接时刻」在创建后 ~237ms，正好掉进洞里，
+  // 我们下一发排在 +420ms，比无感晚 90ms，直接丢单。
+  // 现在改为全程均匀：最坏延迟 31ms，加上 35ms 往返，仍在对手 ~60ms 的完成时间内。
+  // 起跑由 ID 预热保证（实测能比入队早 131ms 开火），所以把 0 也纳入栅格，
+  // 不再单独给 0-lag 开小灶——第一发本来就是 0。
   function defaultStormOffsets() {
     const out = [];
-    for (let t = 0; t <= 580; t += STORM_GAP_MS) out.push(t);
+    for (let t = 0; t <= 899; t += STORM_GAP_MS) out.push(t);
     return out;
   }
   // 额度不够时按「均匀抽稀」保留，而不是砍掉尾部：
@@ -521,14 +515,7 @@
     // 实测 2026-12-11 17:20：PENDING_REVIEW 状态的单打 /claim 一律 400「工单已经结束」，
     // 而对手用 /review + approve_take 在创建后 237ms 就接走了；我们 106ms 就出手却打错门。
     // 核实还没回来时先按 /claim 打（默认），一旦核实到 PENDING_REVIEW 立刻切 /review。
-    // 状态未知时（核实还没回来）交替打两种接口：奇数发 /claim、偶数发 /review。
-    // 实测核实要 160–190ms（服务器繁忙时更久），等它回来第一枪早就打空了；
-    // 交替可以把"打对接口"的时刻从 +180ms 提前到 +20ms，打错的那些是免费 400。
-    // 奇数发（第 1 发）先打 /review：PENDING_REVIEW 单需要 approve_take，
-    // 这类单和对手的差距只有几十毫秒（20:05 那单我们起跑只早 41ms），不能等到第 2 发。
-    // 打错时是免费 400，不影响立刻切 /claim。
-    const useReview = tab === "review" || state.status === "PENDING_REVIEW" ||
-      (!state.status && shotNo % 2 === 1);
+    const useReview = tab === "review" || state.status === "PENDING_REVIEW";
     const path = "/api/admin/tickets/" + state.id + (useReview ? "/review" : "/claim");
     const body = { ...(useReview ? { action: "approve_take" } : {}),
       ...(armed ? { captchaId: armed.id, captchaAnswer: armed.answer } : {}) };
@@ -544,15 +531,15 @@
     state.inflight--;
     const rtt = Date.now() - shotAt;
     state.last = { status, at: shotAt, since: shotSince, ms: rtt, armed: Boolean(armed) };
+    if (state !== storm || state.stopped) return;
     const code = String(payload?.code || "");
-    // 探针必须先记、再判断是否收兵：20:24 那单就是因为在收兵后才处理响应，
-    // 整场风暴的结果一条都没留下，事后无法定位。现在前 8 发无论风暴是否已停都会落盘。
-    if (shotNo <= 8) {
+    // 标定探针：前 6 发不论成败都记一条（404 也只多一行日志，不发额外请求），
+    // 目的是把「400/404（还不能接）→ 428（可接但要验证码）→ 200」的翻转时刻钉到毫秒。
+    if (shotNo <= 6) {
       globalThis.grabAssistantRecord?.("storm-probe", { queue: tab, ticketNo: state.label,
         text: "#" + shotNo + " +" + shotSince + "ms " + status + " " + (code || "-") +
           " rtt=" + rtt + "ms" + (armed ? " 带题" : " 空炮") + (useReview ? " 审核" : " 核对") });
     }
-    if (state !== storm || state.stopped) return;
     // 只在「值得记」的结果上写一行，避免 30 发把活动日志刷爆。
     if (![404, -1].includes(status) && !(status === 400 && !code)) {
       globalThis.grabAssistantRecord?.("storm-shot", { queue: tab, ticketNo: state.label,
@@ -629,9 +616,9 @@
       reason: "按 ID 连发，" + schedule.length + " 发，" + String(options.reason || "").slice(0, 40),
       text: "schedule=" + schedule.slice(0, 10).join(",") + (schedule.length > 10 ? ",…" : "") });
     void verifyStormTarget(state);
-    // 起跑只备 1 张：1 vCPU 上同时解 3 张会把 OCR 打满，实测把第一发推迟了 159ms
-    // （2026-12-11 20:05）。够用即可，剩下的交给 50 秒一次的常规轮换。
-    globalThis.grabAssistantArmCaptcha?.(1);
+    // 事件触发的并行备弹：开火前把弹药池填到 3 张（每张约 24ms 取题 + 40–70ms 识图）。
+    // 同一张题能在整串风暴里反复用，所以「手里至少有一张」就是赢的前提；没有就只能空炮等 428。
+    globalThis.grabAssistantArmCaptcha?.(3);
     for (const offset of schedule) {
       const wait = Math.max(0, startedAt + offset - Date.now());
       const timer = setTimeout(() => { state.timers.delete(timer); void stormShot(state); }, wait);
@@ -781,7 +768,8 @@
     });
   }
   globalThis.grabAssistantClaimNext = async function (options) {
-    // 允许与风暴并行（风暴走失败免费的 /claim，next 走原子领单，二者互不阻塞）。
+    // 风暴在铺栅格时不要再开「接下一单」：两条路同时开火会互相掣肘，且 next 每发都要烧一张题。
+    if (globalThis.grabAssistantStormActive?.()) return false;
     const maxAttempts = Math.max(1, Math.min(6, (options && options.attempts) || 1));
     const gapMs = Math.max(60, Math.min(400, (options && options.gapMs) || 120));
     // 第二发之后的间隔可单独指定（实测延迟双峰：0ms 与 480ms，第三发要落到 ~1000ms）。
@@ -886,12 +874,7 @@
   }
   function retryWarmSoon() {
     warmFailStreak += 1;
-    if (warmFailStreak < 3) {
-      try { localStorage.removeItem(WARM_TRY_KEY); } catch {}
-      // 解失败时不要等 5 秒一次的定时轮换：那 5 秒里池子是空的，来单只能空炮。
-      // 1.5 秒后立刻补一张（连续失败 3 次就停手，避免把取题额度打空）。
-      setTimeout(() => { if (lifecycle.alive()) void warmUp(true); }, 1500);
-    }
+    if (warmFailStreak < 3) { try { localStorage.removeItem(WARM_TRY_KEY); } catch {} }
   }
 
   let warmFailStreak = 0;

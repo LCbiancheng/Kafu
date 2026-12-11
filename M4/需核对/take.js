@@ -522,7 +522,7 @@
           recordQueueLag(item);
           note("new-item", { ticketNo: label,
             text: ("claimable=" + String(item?.claimable) + " assigned=" + String(item?.assignedAdminId ?? "null") +
-              " queued=" + stamp(item?.queuedAt) + " created=" + stamp(item?.createdAt) + " claimed=" + stamp(item?.claimedAt)).slice(0, 230) });
+              " queued=" + stamp(item?.queuedAt) + " created=" + stamp(item?.createdAt) + " claimed=" + stamp(item?.claimedAt)).slice(0, 150) });
         }
         state.domKnownNumbers.add(label);
         state.domPendingNumbers.delete(label);
@@ -1178,22 +1178,10 @@
       // 能把 20ms 的栅格铺满整个实测窗口，而不像 next 那样每一发都要烧一张题。
       if (globalThis.grabAssistantGuardMode?.() === "off" && Date.now() >= sharedNotBefore &&
           !globalThis.grabAssistantClaimPaused?.()) {
-        // next 不抢跑：它每调用一次就消耗一张验证码（返回 {next:null} 也消耗），
-        // 实测事件刚到就打 next，会把手里唯一的预解题打空，让随后的风暴全部变成空炮
-        // （2026-12-11 20:05 就是这样丢的单）。改成风暴 250ms 还没命中再兜底。
         void Promise.resolve(globalThis.grabAssistantWatchEntry?.()).then(fired => {
-          if (fired) {
-            setTimeout(() => {
-              if (!lifecycle.alive() || globalThis.grabAssistantClaimPaused?.()) return;
-              if (!globalThis.grabAssistantStormActive?.()) return;   // 已经命中或已收兵
-              // 池里少于 2 张就不打：next 每次调用都会消耗一张（返回 null 也消耗），
-              // 绝不能让它把最后一张题用掉——20:05 丢单就是这么发生的。
-              if ((globalThis.grabAssistantTokens?.().available ?? 0) < 8) return;
-              if ((globalThis.grabAssistantWarmPool?.() ?? 0) < 2) return;
-              void globalThis.grabAssistantClaimNext?.({ attempts: 2, gapMs: 70 });
-            }, 250);
-            return;
-          }
+          // 盯不到（例如 tickets?limit=1 没返回新单）时才退回「接下一单」盲打。
+          if (fired) return;
+          if (globalThis.grabAssistantStormActive?.()) return;
           const delays = grabAssistantLagDelays();
           void globalThis.grabAssistantClaimNext?.({ delays: delays.slice(0, 4) });
         });
