@@ -1178,13 +1178,19 @@
       // 能把 20ms 的栅格铺满整个实测窗口，而不像 next 那样每一发都要烧一张题。
       if (globalThis.grabAssistantGuardMode?.() === "off" && Date.now() >= sharedNotBefore &&
           !globalThis.grabAssistantClaimPaused?.()) {
-        // 主路径：原子领单，不需要工单 ID，事件到达即开火（实测往返 24–28ms）。
-        // 守护关闭 = 队列里没有空闲单，所以它只可能领到刚进来的这张新单，不会碰到老单。
-        // 与 ID 风暴并行：next 先打 2 发，风暴随后铺 20ms 栅格；谁先命中谁停。
-        void globalThis.grabAssistantClaimNext?.({ attempts: 2, gapMs: 70 });
+        // next 不抢跑：它每调用一次就消耗一张验证码（返回 {next:null} 也消耗），
+        // 实测事件刚到就打 next，会把手里唯一的预解题打空，让随后的风暴全部变成空炮
+        // （2026-12-11 20:05 就是这样丢的单）。改成风暴 250ms 还没命中再兜底。
         void Promise.resolve(globalThis.grabAssistantWatchEntry?.()).then(fired => {
-          if (fired) return;
-          if (globalThis.grabAssistantStormActive?.()) return;
+          if (fired) {
+            setTimeout(() => {
+              if (!lifecycle.alive() || globalThis.grabAssistantClaimPaused?.()) return;
+              if (!globalThis.grabAssistantStormActive?.()) return;   // 已经命中或已收兵
+              if ((globalThis.grabAssistantTokens?.().available ?? 0) < 8) return;
+              void globalThis.grabAssistantClaimNext?.({ attempts: 2, gapMs: 70 });
+            }, 250);
+            return;
+          }
           const delays = grabAssistantLagDelays();
           void globalThis.grabAssistantClaimNext?.({ delays: delays.slice(0, 4) });
         });

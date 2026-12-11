@@ -519,7 +519,11 @@
     // 实测 2026-12-11 17:20：PENDING_REVIEW 状态的单打 /claim 一律 400「工单已经结束」，
     // 而对手用 /review + approve_take 在创建后 237ms 就接走了；我们 106ms 就出手却打错门。
     // 核实还没回来时先按 /claim 打（默认），一旦核实到 PENDING_REVIEW 立刻切 /review。
-    const useReview = tab === "review" || state.status === "PENDING_REVIEW";
+    // 状态未知时（核实还没回来）交替打两种接口：奇数发 /claim、偶数发 /review。
+    // 实测核实要 160–190ms（服务器繁忙时更久），等它回来第一枪早就打空了；
+    // 交替可以把"打对接口"的时刻从 +180ms 提前到 +20ms，打错的那些是免费 400。
+    const useReview = tab === "review" || state.status === "PENDING_REVIEW" ||
+      (!state.status && shotNo % 2 === 0);
     const path = "/api/admin/tickets/" + state.id + (useReview ? "/review" : "/claim");
     const body = { ...(useReview ? { action: "approve_take" } : {}),
       ...(armed ? { captchaId: armed.id, captchaAnswer: armed.answer } : {}) };
@@ -620,9 +624,9 @@
       reason: "按 ID 连发，" + schedule.length + " 发，" + String(options.reason || "").slice(0, 40),
       text: "schedule=" + schedule.slice(0, 10).join(",") + (schedule.length > 10 ? ",…" : "") });
     void verifyStormTarget(state);
-    // 事件触发的并行备弹：开火前把弹药池填到 3 张（每张约 24ms 取题 + 40–70ms 识图）。
-    // 同一张题能在整串风暴里反复用，所以「手里至少有一张」就是赢的前提；没有就只能空炮等 428。
-    globalThis.grabAssistantArmCaptcha?.(3);
+    // 起跑只备 1 张：1 vCPU 上同时解 3 张会把 OCR 打满，实测把第一发推迟了 159ms
+    // （2026-12-11 20:05）。够用即可，剩下的交给 50 秒一次的常规轮换。
+    globalThis.grabAssistantArmCaptcha?.(1);
     for (const offset of schedule) {
       const wait = Math.max(0, startedAt + offset - Date.now());
       const timer = setTimeout(() => { state.timers.delete(timer); void stormShot(state); }, wait);
@@ -772,8 +776,7 @@
     });
   }
   globalThis.grabAssistantClaimNext = async function (options) {
-    // 风暴在铺栅格时不要再开「接下一单」：两条路同时开火会互相掣肘，且 next 每发都要烧一张题。
-    if (globalThis.grabAssistantStormActive?.()) return false;
+    // 允许与风暴并行（风暴走失败免费的 /claim，next 走原子领单，二者互不阻塞）。
     const maxAttempts = Math.max(1, Math.min(6, (options && options.attempts) || 1));
     const gapMs = Math.max(60, Math.min(400, (options && options.gapMs) || 120));
     // 第二发之后的间隔可单独指定（实测延迟双峰：0ms 与 480ms，第三发要落到 ~1000ms）。
