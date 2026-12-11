@@ -544,15 +544,15 @@
     state.inflight--;
     const rtt = Date.now() - shotAt;
     state.last = { status, at: shotAt, since: shotSince, ms: rtt, armed: Boolean(armed) };
-    if (state !== storm || state.stopped) return;
     const code = String(payload?.code || "");
-    // 标定探针：前 6 发不论成败都记一条（404 也只多一行日志，不发额外请求），
-    // 目的是把「400/404（还不能接）→ 428（可接但要验证码）→ 200」的翻转时刻钉到毫秒。
-    if (shotNo <= 6) {
+    // 探针必须先记、再判断是否收兵：20:24 那单就是因为在收兵后才处理响应，
+    // 整场风暴的结果一条都没留下，事后无法定位。现在前 8 发无论风暴是否已停都会落盘。
+    if (shotNo <= 8) {
       globalThis.grabAssistantRecord?.("storm-probe", { queue: tab, ticketNo: state.label,
         text: "#" + shotNo + " +" + shotSince + "ms " + status + " " + (code || "-") +
           " rtt=" + rtt + "ms" + (armed ? " 带题" : " 空炮") + (useReview ? " 审核" : " 核对") });
     }
+    if (state !== storm || state.stopped) return;
     // 只在「值得记」的结果上写一行，避免 30 发把活动日志刷爆。
     if (![404, -1].includes(status) && !(status === 400 && !code)) {
       globalThis.grabAssistantRecord?.("storm-shot", { queue: tab, ticketNo: state.label,
