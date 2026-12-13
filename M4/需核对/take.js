@@ -1192,17 +1192,15 @@
       if (globalThis.grabAssistantGuardMode?.() === "off" && Date.now() >= sharedNotBefore &&
           !globalThis.grabAssistantClaimPaused?.()) {
         void Promise.resolve(globalThis.grabAssistantWatchEntry?.()).then(fired => {
-          // 盯不到（例如 tickets?limit=1 没返回新单）时才退回「接下一单」盲打。
+          // 盯不到新单就什么都不做——绝不能再退回「接下一单」(POST /queue/next)：
+          // 那个接口会把「别人做过、后来放开」甚至别人正在做的单原子领走。
+          // 实测 2026-12-13 15:54:27 就用它把客服四季豆的 TP261213657471 抢了过来，
+          // 2 分钟后才被转回去。宁可漏一单，也不能抢别人的单。
           if (fired) return;
-          if (globalThis.grabAssistantStormActive?.()) return;
-          const delays = grabAssistantLagDelays();
-          void globalThis.grabAssistantClaimNext?.({ delays: delays.slice(0, 4) });
         });
       }
-      // 立刻走站点的「接下一单」：原子领单，24ms 往返，不等列表也不等ID。
-      // 首轮通常因缺验证码被 428，等预取完成后会自动重试。
-      // 「接下一单」已停用：它会把别人做过、后来放开的单也发下来，且在领取前无法甄别。
-      // 现在只走「先查详情核实、再提交」的路径（见 claim-entry.js 的 grabAssistantHintClaim）。
+      // 「接下一单」(POST /queue/next) 已彻底移除：它会把别人做过/正在做的单原子领走，
+      // 2026-12-13 15:54 抢了客服四季豆的单就是它干的。现在只走「按 ID 查详情核实、再提交」。
       void refresh();
     }
   });
