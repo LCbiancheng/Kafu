@@ -1,5 +1,6 @@
 import SwiftUI
 import Foundation
+import QuartzCore
 
 // MARK: - 数据模型
 
@@ -7,55 +8,32 @@ struct Payload: Decodable {
     let ok: Bool
     let serverEpochMs: Double?
     let status: Status
-    let tickets: [Ticket]
+    var tickets: [Ticket]
 }
 
-struct Status: Decodable {
+struct Status: Decodable, Equatable {
     let chrome: String?
-    let watchdog: String?
-    let boot: String?
     let monitorAlive: Bool?
     let intervalMs: Int?
-    let mode: String?
-    let fetches: Int?
     let errors: Int?
-    let lastError: String?
-    let warmAgeMs: Double?
     let buildOk: Bool?
-    let buildMismatch: [String]?
     let check: Int?
     let review: Int?
     let tokens: Int?
     let pool: Int?
-    let guardMode: String?
-
-    enum CodingKeys: String, CodingKey {
-        case chrome, watchdog, boot, monitorAlive, intervalMs, mode, fetches, errors, lastError
-        case warmAgeMs, buildOk, buildMismatch, check, review, tokens, pool
-        case guardMode = "guard"
-    }
 
     var running: Bool { chrome == "active" }
 }
 
-struct Ticket: Decodable, Identifiable {
+struct Ticket: Decodable, Identifiable, Equatable {
     let no: String
-    let createdAt: Double?
     let queuedAt: Double?
     let result: String
     let markAt: Double?
     let latencyMs: Double?
     let competitor: String?
-    let shot: Int?
-    let sinceMs: Int?
-    let reason: String?
-    let id: String?
     let stale: Bool?
-    var stormShots: Int?
-    var stormStopReason: String?
-
-    var key: String { no }
-    var idValue: String { no }
+    var id: String { no }
 
     var resultLabel: String {
         switch result {
@@ -63,6 +41,47 @@ struct Ticket: Decodable, Identifiable {
         case "lost": return "丢失"
         case "skip": return "按规则放弃"
         default: return "观察中"
+        }
+    }
+}
+
+enum TicketFilter: String, CaseIterable, Identifiable {
+    case all = "全部工单"
+    case won = "已抢到"
+    case lost = "已丢失"
+
+    var id: Self { self }
+
+    var symbol: String {
+        switch self {
+        case .all: return "tray.full"
+        case .won: return "checkmark.circle"
+        case .lost: return "xmark.circle"
+        }
+    }
+}
+
+struct TicketHistory: Equatable {
+    let all: [Ticket]
+    let won: [Ticket]
+    let lost: [Ticket]
+    let median: Double?
+    let best: Double?
+
+    init(_ tickets: [Ticket] = []) {
+        all = tickets
+        won = all.filter { $0.result == "win" }
+        lost = all.filter { $0.result == "lost" }
+        let times = won.compactMap(\.latencyMs).sorted()
+        best = times.first
+        median = times.isEmpty ? nil : (times[(times.count - 1) / 2] + times[times.count / 2]) / 2
+    }
+
+    func rows(for filter: TicketFilter) -> [Ticket] {
+        switch filter {
+        case .all: return all
+        case .won: return won
+        case .lost: return lost
         }
     }
 }
@@ -82,7 +101,7 @@ struct WinNotice {
 @MainActor
 final class Model: ObservableObject {
     @Published var status: Status?
-    @Published var tickets: [Ticket] = []
+    @Published private(set) var history = TicketHistory()
     @Published var busy = false
     @Published var banner: String?
     @Published var lastRefresh: Date?
@@ -92,6 +111,7 @@ final class Model: ObservableObject {
     private var seenWins = Set<String>()
     private var hasWinBaseline = false
     private var firstSnapshotTime: Double?
+    private var lastRequestAt: ContinuousClock.Instant?
 
     private let host = "ubuntu@152.32.233.173"
 
@@ -100,10 +120,23 @@ final class Model: ObservableObject {
     func stop() { call("stop") }
     func dismissWinNotice() { winNotice = nil }
 
+    // 窗口恢复时按上一次请求的时间补刷。关闭自动刷新或窗口不可见时取消等待。
+    func refreshWhileVisible() async {
+        while !Task.isCancelled {
+            var due = lastRequestAt?.advanced(by: .seconds(20)) ?? .now
+            if due <= .now {
+                refresh()
+                due = .now.advanced(by: .seconds(20))
+            }
+            do { try await Task.sleep(until: due, tolerance: .seconds(1), clock: .continuous) }
+            catch { return }
+        }
+    }
+
     private func observeWins(in payload: Payload) {
         // 后端暂时读不到页面时也可能返回空列表，等首份有效快照再建立基线。
         guard payload.ok, payload.status.monitorAlive == true || !payload.tickets.isEmpty else { return }
-        let wins = payload.tickets.filter { $0.result == "win" }
+        let wins = history.won
         guard hasWinBaseline else {
             seenWins.formUnion(wins.map(\.no))
             firstSnapshotTime = payload.serverEpochMs
@@ -125,8 +158,8 @@ final class Model: ObservableObject {
 
     private func call(_ action: String) {
         guard !busy else { return }
+        lastRequestAt = .now
         busy = true
-        banner = nil
         let remote = "python3 /home/ubuntu/grab/app_backend.py \(action)"
         let args = ["-p", "liu03260597", "ssh", "-o", "StrictHostKeyChecking=no",
                     "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=15",
@@ -135,39 +168,37 @@ final class Model: ObservableObject {
             let result = Self.shell("/opt/homebrew/bin/sshpass", args)
             await MainActor.run {
                 self.busy = false
-                self.lastRefresh = Date()
                 switch result {
-                case .success(let text):
-                    self.apply(text, action: action)
+                case .success(let payload):
+                    self.apply(payload, action: action)
                 case .failure(let err):
-                    self.banner = "连不上服务器：\(err.localizedDescription)"
+                    if !self.actionNote.isEmpty { self.actionNote = "" }
+                    if self.banner != err.message { self.banner = err.message }
                 }
             }
         }
     }
 
-    private func apply(_ text: String, action: String) {
-        guard let start = text.firstIndex(of: "{"),
-              let data = String(text[start...]).data(using: .utf8) else {
-            banner = "返回内容无法解析"
-            return
+    private func apply(_ payload: Payload, action: String) {
+        if banner != nil { banner = nil }
+        if status != payload.status { status = payload.status }
+        let changed = history.all != payload.tickets
+        if changed {
+            history = TicketHistory(payload.tickets)
         }
-        do {
-            let payload = try JSONDecoder().decode(Payload.self, from: data)
-            status = payload.status
-            tickets = payload.tickets.sorted { ($0.queuedAt ?? 0) > ($1.queuedAt ?? 0) }
+        if changed || !hasWinBaseline {
             observeWins(in: payload)
-            switch action {
-            case "start": actionNote = "已发送启动命令"
-            case "stop": actionNote = "已停止抢单"
-            default: actionNote = ""
-            }
-        } catch {
-            banner = "解析失败：\(error.localizedDescription)"
+        }
+        lastRefresh = Date()
+        switch action {
+        case "start": actionNote = "已发送启动命令"
+        case "stop": actionNote = "已停止抢单"
+        default:
+            if !actionNote.isEmpty { actionNote = "" }
         }
     }
 
-    nonisolated private static func shell(_ path: String, _ args: [String]) -> Result<String, ShellError> {
+    nonisolated private static func shell(_ path: String, _ args: [String]) -> Result<Payload, ShellError> {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = args
@@ -177,14 +208,32 @@ final class Model: ObservableObject {
         do { try proc.run() } catch { return .failure(ShellError(message: error.localizedDescription)) }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
-        let text = String(data: data, encoding: .utf8) ?? ""
-        let errText = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        try? ("\(Date()) args=\(args.joined(separator: " "))\nstatus=\(proc.terminationStatus)\n--- stdout ---\n\(text)\n--- stderr ---\n\(errText)\n")
-            .write(toFile: "/tmp/grabapp.log", atomically: true, encoding: .utf8)
-        if proc.terminationStatus != 0 || text.isEmpty {
-            return .failure(ShellError(message: errText.isEmpty ? "ssh 退出码 \(proc.terminationStatus)" : errText))
+        if proc.terminationStatus != 0 || data.isEmpty {
+            let detail = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = detail.isEmpty ? "ssh 退出码 \(proc.terminationStatus)" : detail
+            return .failure(ShellError(message: "连不上服务器：\(reason)"))
         }
-        return .success(text)
+        return decodeSnapshot(data)
+    }
+
+    nonisolated static func decodeSnapshot(_ data: Data) -> Result<Payload, ShellError> {
+        guard let start = data.firstIndex(of: UInt8(ascii: "{")) else {
+            return .failure(ShellError(message: "返回内容无法解析"))
+        }
+        do {
+            var payload = try JSONDecoder().decode(Payload.self, from: data[start...])
+            guard payload.ok else { return .failure(ShellError(message: "未能读取工单状态")) }
+            // 服务器通常已按入队时间倒序返回，兼容旧版乱序记录。
+            if zip(payload.tickets, payload.tickets.dropFirst()).contains(where: {
+                ($0.queuedAt ?? 0) < ($1.queuedAt ?? 0)
+            }) {
+                payload.tickets.sort { ($0.queuedAt ?? 0) > ($1.queuedAt ?? 0) }
+            }
+            return .success(payload)
+        } catch {
+            return .failure(ShellError(message: "解析失败：\(error.localizedDescription)"))
+        }
     }
 }
 
@@ -206,18 +255,61 @@ func timeString(_ epochMs: Double?) -> String {
     return clock.string(from: Date(timeIntervalSince1970: epochMs / 1000))
 }
 
-// MARK: - 界面
+// MARK: - 新单提醒
+
+// 图层只在出现新单时创建。颜色和亮度由 Core Animation 插值，SwiftUI 不再逐帧构造视图。
+struct RainbowEdge: NSViewRepresentable {
+    let animating: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let gradient = CAGradientLayer()
+        gradient.startPoint = CGPoint(x: 0, y: 0.5)
+        gradient.endPoint = CGPoint(x: 1, y: 0.5)
+        gradient.cornerRadius = 25
+        gradient.colors = Self.colors.map(\.cgColor)
+        view.layer = gradient
+        view.wantsLayer = true
+        return view
+    }
+
+    private static let colors: [NSColor] = [
+        .systemPink, .systemOrange, .systemYellow, .systemGreen,
+        .systemTeal, .systemBlue, .systemIndigo, .systemPurple
+    ]
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let layer = view.layer else { return }
+        if !animating {
+            layer.removeAnimation(forKey: "rainbow")
+            return
+        }
+        guard layer.animation(forKey: "rainbow") == nil else { return }
+        let cycle = CAKeyframeAnimation(keyPath: "colors")
+        let palette = Self.colors
+        cycle.values = (0...palette.count).map { step in
+            palette.indices.map { i in
+                let color = palette[(i + step) % palette.count]
+                return color.withAlphaComponent(step.isMultiple(of: 2) ? 1 : 0.45).cgColor
+            }
+        }
+        cycle.duration = 9.6
+        cycle.repeatCount = .infinity
+        cycle.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 12)
+        layer.add(cycle, forKey: "rainbow")
+    }
+}
 
 struct WinNoticeView: View {
     let notice: WinNotice
+    let visible: Bool
     let dismiss: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 25, weight: .semibold))
+                .font(.system(size: 23, weight: .medium))
                 .foregroundStyle(.green)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -226,6 +318,9 @@ struct WinNoticeView: View {
                 Text(notice.latest.no)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(notice.latest.no)
             }
             .accessibilityElement(children: .combine)
             Button(action: dismiss) {
@@ -240,281 +335,428 @@ struct WinNoticeView: View {
             .accessibilityLabel("关闭抢单提示")
             .help("关闭抢单提示")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 9)
+        .padding(.leading, 14)
+        .padding(.trailing, 7)
+        .frame(height: 46)
+        .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+        .padding(2)
         .background {
-            TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { frame in
-                let phase = reduceMotion ? 0 : frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4) / 4
-                let pulse = reduceMotion ? 0.8 : 0.78 + 0.22 * cos(phase * 2 * .pi)
-                let rainbow = LinearGradient(colors: [.pink, .orange, .yellow, .green, .cyan, .blue, .purple, .pink],
-                                             startPoint: .leading, endPoint: .trailing)
-                ZStack {
-                    Capsule().fill(rainbow).opacity(scheme == .dark ? 0.20 : 0.12)
-                    Capsule().strokeBorder(rainbow, lineWidth: 2)
-                        .shadow(color: .pink.opacity(scheme == .dark ? 0.45 : 0.22), radius: 4)
-                }
-                .hueRotation(.degrees(360 * phase))
-                .opacity(pulse)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            RainbowEdge(animating: visible && !reduceMotion)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
-        .background(.regularMaterial, in: Capsule())
+    }
+}
+
+// MARK: - 侧栏
+
+struct Sidebar: View {
+    let status: Status?
+    let refreshFailed: Bool
+    let history: TicketHistory
+    @Binding var filter: TicketFilter
+    @Binding var autoRefresh: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            serviceState
+                .padding(.horizontal, 9)
+                .padding(.bottom, 22)
+            sectionTitle("工单记录")
+            ForEach(TicketFilter.allCases) { item in
+                filterButton(item)
+            }
+            sectionTitle("队列数量").padding(.top, 20)
+            value("需核对", status?.check)
+            value("待审核", status?.review)
+            sectionTitle("运行状态").padding(.top, 20)
+            value("轮询间隔", status?.intervalMs, suffix: " ms")
+            value("查询错误", status?.errors, warning: (status?.errors ?? 0) > 0)
+            value("令牌", status?.tokens, warning: status?.tokens.map { $0 < 10 } == true)
+            value("预解", status?.pool)
+            HStack {
+                Text("构建")
+                Spacer()
+                Text(status?.buildOk.map { $0 ? "一致" : "不一致" } ?? "—")
+                    .foregroundStyle(status?.buildOk == false ? Color.orange : .secondary)
+            }
+            .frame(height: 27)
+            .padding(.horizontal, 10)
+            Spacer(minLength: 16)
+            Divider()
+            Toggle(isOn: $autoRefresh) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("自动刷新")
+                    Text("窗口可见时每 20 秒").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .padding(.horizontal, 8)
+            .padding(.top, 14)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 18)
+        .frame(width: 206)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var serviceState: some View {
+        let running = status?.running == true
+        let online = status?.monitorAlive == true
+        let title: String
+        let detail: String
+        let color: Color
+        if refreshFailed {
+            title = "刷新失败"
+            detail = status == nil ? "暂无数据" : "显示上次数据"
+            color = .orange
+        } else if status == nil {
+            title = "等待连接"
+            detail = "2 核 · 2 GB"
+            color = .secondary
+        } else {
+            title = running ? "运行中" : "已停止"
+            detail = online ? "监控在线" : "监控离线"
+            color = running ? (online ? .green : .orange) : .secondary
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: refreshFailed ? "exclamationmark.triangle" : "waveform.path.ecg")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 37, height: 37)
+                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 15, weight: .semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .help("服务器 152.32.233.173 · 2 核 · 2 GB")
+    }
+
+    private func filterButton(_ item: TicketFilter) -> some View {
+        let selected = item == filter
+        return Button {
+            filter = item
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: item.symbol)
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? Color.white : .accentColor)
+                Text(item.rawValue)
+                Spacer()
+                Text(status == nil ? "—" : history.rows(for: item).count.formatted())
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(selected ? Color.white : .secondary)
+            }
+            .foregroundStyle(selected ? Color.white : .primary)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 5)
+    }
+
+    private func value(_ title: String, _ number: Int?, suffix: String = "", warning: Bool = false) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(number.map { "\($0)\(suffix)" } ?? "—")
+                .monospacedDigit()
+                .foregroundStyle(warning ? Color.orange : .secondary)
+        }
+        .frame(height: 27)
+        .padding(.horizontal, 10)
+    }
+}
+
+// MARK: - 接单概览与工单列表
+
+struct WinSummary: View, Equatable {
+    let count: Int?
+    let median: Double?
+    let best: Double?
+
+    var body: some View {
+        HStack(spacing: 20) {
+            metric("抢到工单", count?.formatted() ?? "—", "单", "checkmark.circle.fill", .blue)
+            Divider()
+            metric("接手耗时中位数", duration(median), "ms", "timer", .indigo)
+            Divider()
+            metric("最快接手", duration(best), "ms", "bolt.fill", .teal)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 16)
+        .padding(.horizontal, 18)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.68),
+                    in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    }
+
+    private func duration(_ ms: Double?) -> String {
+        ms.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—"
+    }
+
+    private func metric(_ title: String, _ value: String, _ unit: String, _ symbol: String, _ color: Color) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(color)
+                .frame(width: 34, height: 34)
+                .background(color.opacity(0.1), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(value).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit()
+                    if value != "—" { Text(unit).font(.callout).foregroundStyle(.secondary) }
+                }
+                .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct TicketTable: View, Equatable {
+    let rows: [Ticket]
+    let filter: TicketFilter
+    let loadingMessage: String?
+
+    var body: some View {
+        Table(rows) {
+            TableColumn("工单号") { ticket in
+                Text(ticket.no)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(ticket.no)
+            }
+            .width(min: 112, ideal: 126)
+            TableColumn("结果") { ticket in
+                resultLabel(ticket)
+            }
+            .width(min: 80, ideal: 84)
+            TableColumn("入队时间") { ticket in
+                Text(timeString(ticket.queuedAt)).monospacedDigit()
+            }
+            .width(min: 82, ideal: 92)
+            TableColumn("确认 / 发现") { ticket in
+                Text(timeString(ticket.markAt)).monospacedDigit()
+            }
+            .width(min: 82, ideal: 92)
+            TableColumn("耗时") { ticket in
+                Text(latencyText(ticket)).monospacedDigit()
+                    .foregroundStyle(ticket.result == "win" ? Color.primary : .secondary)
+            }
+            .width(min: 94, ideal: 100)
+            TableColumn("对手") { ticket in
+                let name = ticket.competitor.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
+                Text(name)
+                    .foregroundStyle(.secondary)
+                    .help(name)
+            }
+            .width(min: 76, ideal: 92)
+        }
+        .lineLimit(1)
+        .tableStyle(.inset(alternatesRowBackgrounds: !rows.isEmpty))
+        .font(.system(size: 12))
+        .environment(\.defaultMinListRowHeight, 32)
+        .overlay {
+            if rows.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: filter.symbol).font(.system(size: 30, weight: .light))
+                    Text(loadingMessage ?? (filter == .all ? "暂无工单记录" : "暂无\(filter.rawValue)的工单"))
+                }
+                .foregroundStyle(.secondary)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func resultLabel(_ ticket: Ticket) -> some View {
+        let color: Color
+        let symbol: String
+        switch ticket.result {
+        case "win":
+            color = .green
+            symbol = "checkmark.circle.fill"
+        case "lost":
+            color = .orange
+            symbol = "minus.circle.fill"
+        case "skip":
+            color = .secondary
+            symbol = "arrow.turn.up.right"
+        default:
+            color = .secondary
+            symbol = "clock"
+        }
+        return HStack(spacing: 5) {
+            Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+            Text(ticket.resultLabel)
+        }
+    }
+
+    private func latencyText(_ ticket: Ticket) -> String {
+        if let ms = ticket.latencyMs {
+            return ticket.result == "lost" ? "发现 +" + msString(ms) : msString(ms)
+        }
+        return ticket.stale == true ? "晚发现" : "—"
     }
 }
 
 struct ContentView: View {
     @EnvironmentObject var model: Model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var filter = "all"
+    @State private var filter = TicketFilter.all
     @State private var autoRefresh = true
-    private let timer = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
+    @State private var visible = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            header
-            if let note = model.banner { banner(note) }
-            metrics
-            ticketSection
-            footer
+        HStack(spacing: 0) {
+            Sidebar(status: model.status, refreshFailed: model.banner != nil,
+                    history: model.history, filter: $filter, autoRefresh: $autoRefresh)
+            Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1)
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 14)
+                if let note = model.banner {
+                    Label(note, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .lineLimit(2)
+                        .help(note)
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 12)
+                }
+                WinSummary(count: model.status == nil ? nil : model.history.won.count,
+                           median: model.history.median, best: model.history.best)
+                    .equatable()
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 20)
+                HStack(spacing: 7) {
+                    Text(filter.rawValue).font(.headline)
+                    if model.status != nil {
+                        Text("\(model.history.rows(for: filter).count) 条")
+                            .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 10)
+                TicketTable(rows: model.history.rows(for: filter), filter: filter, loadingMessage: loadingMessage)
+                    .equatable()
+                Divider()
+                footer
+            }
+            .background(Color(nsColor: .controlBackgroundColor))
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
-        .frame(minWidth: 900, idealWidth: 1040, minHeight: 550, idealHeight: 700)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: 900, minHeight: 570)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button(action: model.start) { Text("启动") }
+                Button(action: model.start) { Label("启动", systemImage: "play.fill").labelStyle(.titleAndIcon) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(model.status?.running == true ? .green : .blue)
                     .disabled(model.busy)
-                    .help("启动抢单")
-                Button(action: model.stop) { Text("停止") }
-                    .disabled(model.busy)
+                    .help(model.status?.running == true ? "当前正在运行" : "启动抢单")
+                Button(action: model.stop) { Label("停止", systemImage: "stop.fill").labelStyle(.titleAndIcon) }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .disabled(model.busy || model.status?.running != true)
                     .help("停止抢单")
-                Button(action: model.refresh) { Text("刷新") }
+                Button(action: model.refresh) { Label("刷新", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon) }
                     .disabled(model.busy)
                     .keyboardShortcut("r", modifiers: .command)
                     .help("刷新工单（⌘R）")
             }
         }
-        .onAppear { model.refresh() }
-        .onReceive(timer) { _ in if autoRefresh { model.refresh() } }
+        .onAppear { updateVisibility() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeOcclusionStateNotification)) { _ in
+            updateVisibility()
+        }
+        .task(id: visible && autoRefresh) {
+            if visible && autoRefresh { await model.refreshWhileVisible() }
+        }
+    }
+
+    private func updateVisibility() {
+        visible = NSApp.occlusionState.contains(.visible)
+    }
+
+    private var loadingMessage: String? {
+        guard model.lastRefresh == nil else { return nil }
+        if model.busy { return "正在读取工单…" }
+        return model.banner == nil ? "等待连接" : "未能读取工单，按 ⌘R 重试"
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "square.3.layers.3d")
-                .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(.blue)
-                .frame(width: 44, height: 44)
-                .background(.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text("队列概览").font(.system(size: 24, weight: .semibold))
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(model.status?.running == true ? Color.green : .secondary)
-                        .frame(width: 7, height: 7)
-                    Text(model.status == nil ? "等待连接" : (model.status?.running == true ? "运行中" : "已停止"))
-                    Text("·  2核2G")
-                        .help("服务器 152.32.233.173")
-                    if model.busy { ProgressView().controlSize(.mini) }
+                HStack(spacing: 12) {
+                    Text("接单概览").font(.system(size: 24, weight: .semibold))
+                    statusBadge
                 }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                Group {
+                    if model.busy {
+                        Text("正在刷新…")
+                    } else if let time = model.lastRefresh {
+                        Text("上次更新 \(time.formatted(date: .omitted, time: .standard))")
+                    } else if model.banner != nil {
+                        Text("未获取到数据")
+                    } else {
+                        Text("等待数据")
+                    }
+                }
+                .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
             Spacer()
             if let notice = model.winNotice {
-                WinNoticeView(notice: notice, dismiss: model.dismissWinNotice)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                WinNoticeView(notice: notice, visible: visible, dismiss: model.dismissWinNotice)
+                    .transition(.opacity)
             }
         }
-        .frame(minHeight: 58)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: model.winNotice != nil)
+        .frame(minHeight: 52)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.winNotice != nil)
     }
 
-    private func banner(_ text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(text).font(.system(size: 12))
-            Spacer()
+    /// 大号状态徽章：一眼看清插件是「运行中」还是「已停止」。
+    private var statusBadge: some View {
+        let known = model.status != nil
+        let running = model.status?.running == true
+        let color: Color = !known ? .secondary : (running ? .green : .red)
+        let text = !known ? "连接中" : (running ? "运行中" : "已停止")
+        return HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 10, height: 10)
+            Text(text).font(.system(size: 14, weight: .bold)).foregroundStyle(color)
         }
-        .padding(10)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var metrics: some View {
-        let s = model.status
-        return HStack(spacing: 0) {
-            metric("监控", "waveform.path.ecg", s?.monitorAlive.map { $0 ? "在线" : "离线" } ?? "—",
-                   s?.monitorAlive == true ? .green : .secondary)
-            Divider()
-            metric("轮询", "timer", s?.intervalMs.map { "\($0) ms" } ?? "—")
-            Divider()
-            metric("错误", "exclamationmark.circle", s?.errors.map(String.init) ?? "—",
-                   (s?.errors ?? 0) > 0 ? .orange : .primary)
-            Divider()
-            metric("构建", "shippingbox", s?.buildOk.map { $0 ? "一致" : "不一致" } ?? "—",
-                   s?.buildOk == false ? .orange : .primary)
-            Divider()
-            metric("令牌", "circle.hexagongrid", s?.tokens.map(String.init) ?? "—",
-                   s?.tokens.map { $0 < 10 } == true ? .orange : .primary)
-            Divider()
-            metric("队列", "tray.2", "核对 \(s?.check.map(String.init) ?? "—") · 待审 \(s?.review.map(String.init) ?? "—")")
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 15)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.quaternary) }
-    }
-
-    private func metric(_ title: String, _ symbol: String, _ value: String, _ color: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label(title, systemImage: symbol).font(.caption).foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-    }
-
-    private var winStats: (count: Int, median: Double?, best: Double?) {
-        let wins = model.tickets.filter { $0.result == "win" }.compactMap { $0.latencyMs }.sorted()
-        guard !wins.isEmpty else { return (0, nil, nil) }
-        return (wins.count, wins[wins.count / 2], wins.first)
-    }
-
-    private var filtered: [Ticket] {
-        switch filter {
-        case "win": return model.tickets.filter { $0.result == "win" }
-        case "lost": return model.tickets.filter { $0.result == "lost" }
-        default: return model.tickets
-        }
-    }
-
-    private var ticketSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("工单记录").font(.title3.weight(.semibold))
-                    Text("抢到 \(winStats.count) 单 · 中位 \(msString(winStats.median)) · 最快 \(msString(winStats.best))")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Picker("", selection: $filter) {
-                    Text("全部").tag("all")
-                    Text("抢到的").tag("win")
-                    Text("丢失的").tag("lost")
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 210)
-            }
-            .padding(16)
-            Divider()
-            headerRow
-                .padding(.vertical, 8)
-                .background(.quaternary.opacity(0.5))
-            Divider()
-            if filtered.isEmpty {
-                VStack(spacing: 9) {
-                    Image(systemName: "tray").font(.system(size: 28, weight: .light))
-                    Text(filter == "all" ? "暂无工单记录" : (filter == "win" ? "暂无抢到的工单" : "暂无丢失的工单"))
-                        .font(.callout)
-                }
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(filtered.enumerated()), id: \.element.no) { idx, t in
-                            row(t)
-                            if idx < filtered.count - 1 {
-                                Divider().padding(.horizontal, 14)
-                            }
-                        }
-                    }
-                }
-            }
-            Divider()
-            Text("抢到耗时从入队算到确认接手，丢失耗时算到发现工单已被接手。审核类工单的入队时刻通常接近审核接手时刻。")
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 14).padding(.vertical, 9)
-        }
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.quaternary) }
-    }
-
-    private var headerRow: some View {
-        HStack(spacing: 8) {
-            Text("工单号").frame(maxWidth: .infinity, alignment: .leading)
-            Text("结果").frame(width: 86, alignment: .leading)
-            Text("入队时刻").frame(width: 110, alignment: .trailing)
-            Text("到手/丢失").frame(width: 110, alignment: .trailing)
-            Text("耗时 / 发现").frame(width: 100, alignment: .trailing)
-            Text("对手").frame(width: 92, alignment: .leading)
-        }
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 12)
-    }
-
-    private func row(_ t: Ticket) -> some View {
-        HStack(spacing: 8) {
-            Text(t.no).font(.system(size: 12, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
-            badge(t)
-            Text(timeString(t.queuedAt)).font(.system(size: 12, design: .monospaced))
-                .frame(width: 110, alignment: .trailing)
-            Text(timeString(t.markAt)).font(.system(size: 12, design: .monospaced))
-                .frame(width: 110, alignment: .trailing)
-            Text(latencyText(t))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(t.result == "win" ? .green : (t.result == "lost" ? .red : .secondary))
-                .frame(width: 100, alignment: .trailing)
-            Text(t.competitor?.isEmpty == false ? t.competitor! : "—")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
-                .frame(width: 92, alignment: .leading)
-        }
-        .frame(height: 38)
-        .padding(.horizontal, 12)
-        .contentShape(Rectangle())
-    }
-
-    private func latencyText(_ t: Ticket) -> String {
-        // 丢失单量的是「我们多久之后发现已被接手」；审核类单的入队时刻本身就是对方接单的瞬间，
-        // 所以这里绝对不能当成对方的速度来读。
-        if let ms = t.latencyMs {
-            return t.result == "lost" ? "发现 +" + msString(ms) : msString(ms)
-        }
-        if t.stale == true { return "晚发现" }
-        return "—"
-    }
-
-    private func badge(_ t: Ticket) -> some View {
-        let color: Color = t.result == "win" ? .green : (t.result == "lost" ? .red : .secondary)
-        return Text(t.resultLabel)
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(color.opacity(0.14), in: Capsule())
-            .foregroundStyle(color)
-            .frame(width: 86, alignment: .leading)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.15), in: Capsule())
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            Toggle("每 20 秒自动刷新", isOn: $autoRefresh).toggleStyle(.switch).controlSize(.mini)
-            if let t = model.lastRefresh {
-                Text("上次刷新 \(clock.string(from: t))").font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            if !model.actionNote.isEmpty {
-                Text(model.actionNote).font(.system(size: 11)).foregroundStyle(.secondary)
-            }
+        HStack(spacing: 7) {
+            Image(systemName: "info.circle")
+            Text("丢失耗时按发现工单已被接手的时间计算。")
+                .help("抢到耗时从入队算到确认接手。审核类工单的入队时刻通常接近审核接手时刻。")
             Spacer()
-            Text("令牌 \(model.status?.tokens ?? 0) · 预解 \(model.status?.pool ?? 0)")
-                .font(.system(size: 11)).foregroundStyle(.secondary)
-                .fixedSize()
+            if !model.actionNote.isEmpty { Text(model.actionNote) }
         }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 18)
+        .frame(height: 34)
     }
 }
 
