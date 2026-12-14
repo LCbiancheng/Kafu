@@ -163,9 +163,19 @@ final class Model: ObservableObject {
         let remote = "python3 /home/ubuntu/grab/app_backend.py \(action)"
         let args = ["-p", "liu03260597", "ssh", "-o", "StrictHostKeyChecking=no",
                     "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=15",
-                    "-o", "ServerAliveInterval=5", host, remote]
+                    "-o", "ServerAliveInterval=5",
+                    "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/grab-ssh-%r@%h:%p",
+                    "-o", "ControlPersist=300", host, remote]
         Task.detached(priority: .userInitiated) {
-            let result = Self.shell("/opt/homebrew/bin/sshpass", args)
+            var attempt = Self.shell("/opt/homebrew/bin/sshpass", args)
+            // 建主连接偶发被掐（网络丢包/防爆破），失败就重试，最多 3 次；
+            // 主连接一旦建立，后续 300 秒内都复用同一条，不再重复握手。
+            for _ in 0..<2 {
+                if case .success = attempt { break }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                attempt = Self.shell("/opt/homebrew/bin/sshpass", args)
+            }
+            let result = attempt
             await MainActor.run {
                 self.busy = false
                 switch result {
