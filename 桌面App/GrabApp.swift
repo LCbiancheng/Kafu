@@ -6,6 +6,7 @@ import QuartzCore
 
 struct Payload: Decodable {
     let ok: Bool
+    let partial: Bool?
     let serverEpochMs: Double?
     let status: Status
     var tickets: [Ticket]
@@ -21,6 +22,7 @@ struct Status: Decodable, Equatable {
     let review: Int?
     let tokens: Int?
     let pool: Int?
+    let loggedIn: Bool?
 
     var running: Bool { chrome == "active" }
 }
@@ -65,16 +67,12 @@ struct TicketHistory: Equatable {
     let all: [Ticket]
     let won: [Ticket]
     let lost: [Ticket]
-    let median: Double?
-    let best: Double?
+
 
     init(_ tickets: [Ticket] = []) {
         all = tickets
         won = all.filter { $0.result == "win" }
         lost = all.filter { $0.result == "lost" }
-        let times = won.compactMap(\.latencyMs).sorted()
-        best = times.first
-        median = times.isEmpty ? nil : (times[(times.count - 1) / 2] + times[times.count / 2]) / 2
     }
 
     func rows(for filter: TicketFilter) -> [Ticket] {
@@ -86,16 +84,86 @@ struct TicketHistory: Equatable {
     }
 }
 
+// 成功单只按确认时间归档，不用工单号里的日期或入队时间推断。
+struct Receipt: Codable, Equatable {
+    let no: String
+    let markAt: Double
+    let latencyMs: Double?
+
+    var day: Int { Self.day(markAt) }
+    static func day(_ epochMs: Double) -> Int { Int((epochMs / 1000 + 8 * 3600) / 86400) }
+    static func date(_ day: Int) -> String {
+        let date = Date(timeIntervalSince1970: Double(day) * 86400)
+        let parts = Calendar(identifier: .gregorian).dateComponents(in: TimeZone(secondsFromGMT: 28800)!, from: date)
+        return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
+    }
+}
+
+struct DailyStats: Equatable {
+    let day: Int
+    var count = 0
+    var median: Double?
+    var best: Double?
+    var counts: [Int: Int] = [:]
+    var week: Int { (0..<7).reduce(0) { $0 + (counts[day - $1] ?? 0) } }
+
+    init(day: Int, ledger: WinLedger) {
+        self.day = day
+        for observed in ledger.observedDays { counts[observed] = 0 }
+        var times = [Double]()
+        for entry in ledger.receipts.values {
+            counts[entry.day, default: 0] += 1
+            if entry.day == day, let ms = entry.latencyMs, ms >= 0 { times.append(ms) }
+        }
+        count = counts[day] ?? 0
+        times.sort()
+        best = times.first
+        if !times.isEmpty {
+            median = (times[(times.count - 1) / 2] + times[times.count / 2]) / 2
+        }
+    }
+}
+
+struct WinLedger {
+    private let defaults: UserDefaults
+    private let key = "confirmedWins.v1"
+    private let daysKey = "observedDays.v1"
+    private(set) var observedDays: Set<Int>
+    private(set) var receipts: [String: Receipt]
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        observedDays = Set(defaults.array(forKey: daysKey) as? [Int] ?? [])
+        receipts = defaults.data(forKey: key).flatMap {
+            try? JSONDecoder().decode([String: Receipt].self, from: $0)
+        } ?? [:]
+    }
+
+    mutating func recordDay(_ day: Int) -> Bool {
+        guard observedDays.insert(day).inserted else { return false }
+        defaults.set(Array(observedDays), forKey: daysKey)
+        return true
+    }
+
+    mutating func merge(_ entries: [Receipt]) -> Bool {
+        var changed = false
+        for entry in entries where !entry.no.isEmpty && entry.markAt > 0 {
+            if let old = receipts[entry.no] {
+                if old.markAt < entry.markAt || (old.markAt == entry.markAt && (old.latencyMs != nil || entry.latencyMs == nil)) { continue }
+            }
+            receipts[entry.no] = entry
+            changed = true
+        }
+        if changed, let data = try? JSONEncoder().encode(receipts) { defaults.set(data, forKey: key) }
+        return changed
+    }
+}
+
 // MARK: - 网络（走 ssh 调服务器上的 Python）
 
 struct ShellError: Error, LocalizedError {
     let message: String
     var errorDescription: String? { message }
-}
-
-struct WinNotice {
-    let latest: Ticket
-    let count: Int
 }
 
 @MainActor
@@ -106,99 +174,160 @@ final class Model: ObservableObject {
     @Published var banner: String?
     @Published var lastRefresh: Date?
     @Published var actionNote: String = ""
-    @Published private(set) var winNotice: WinNotice?
+    private let onWin: () -> Void
 
-    private var seenWins = Set<String>()
-    private var hasWinBaseline = false
-    private var firstSnapshotTime: Double?
+    @Published private(set) var stats: DailyStats
+    @Published private(set) var reconnecting = false
+    private var ledger: WinLedger
     private var lastRequestAt: ContinuousClock.Instant?
-
+    private var lastFullAt: ContinuousClock.Instant?
+    private var failures = 0
+    private var inFlight = false
+    private var queuedAction: String?
+    private let sessionStart: Double
+    private var seenWins = Set<String>()
     private let host = "ubuntu@152.32.233.173"
+
+    init(defaults: UserDefaults = .standard, now: Date = Date(), onWin: @escaping () -> Void = {}) {
+        self.onWin = onWin
+        let stored = WinLedger(defaults: defaults)
+        ledger = stored
+        sessionStart = now.timeIntervalSince1970 * 1000
+        stats = DailyStats(day: Receipt.day(sessionStart), ledger: stored)
+    }
 
     func refresh() { call("status") }
     func start() { call("start") }
     func stop() { call("stop") }
-    func dismissWinNotice() { winNotice = nil }
 
-    // 窗口恢复时按上一次请求的时间补刷。关闭自动刷新或窗口不可见时取消等待。
-    func refreshWhileVisible() async {
+    // 调度从上次请求开始计时。自动同步不会反复禁用工具栏或闪烁加载文案。
+    func syncLoop() async {
         while !Task.isCancelled {
-            var due = lastRequestAt?.advanced(by: .seconds(20)) ?? .now
-            if due <= .now {
-                refresh()
-                due = .now.advanced(by: .seconds(20))
+            updateDay()
+            let interval: Duration = failures >= 6 ? .seconds(9) : .seconds(3)
+            let due = lastRequestAt?.advanced(by: interval) ?? .now
+            if due <= .now && !inFlight {
+                let full = lastFullAt.map { $0.duration(to: .now) >= .seconds(30) } ?? true
+                call(full && failures == 0 ? "status" : "quick", automatic: true)
             }
-            do { try await Task.sleep(until: due, tolerance: .seconds(1), clock: .continuous) }
+            let scheduled = lastRequestAt?.advanced(by: interval) ?? .now
+            let next = max(ContinuousClock.now.advanced(by: .milliseconds(300)), scheduled)
+            do { try await Task.sleep(until: next, tolerance: .milliseconds(100), clock: .continuous) }
             catch { return }
         }
     }
 
-    private func observeWins(in payload: Payload) {
-        // 后端暂时读不到页面时也可能返回空列表，等首份有效快照再建立基线。
-        guard payload.ok, payload.status.monitorAlive == true || !payload.tickets.isEmpty else { return }
-        let wins = history.won
-        guard hasWinBaseline else {
-            seenWins.formUnion(wins.map(\.no))
-            firstSnapshotTime = payload.serverEpochMs
-            hasWinBaseline = true
-            return
+    func updateDay(force: Bool = false) {
+        let today = Receipt.day(Date().timeIntervalSince1970 * 1000)
+        if force || today != stats.day {
+            stats = DailyStats(day: today, ledger: ledger)
         }
-
-        let fresh = wins.filter { ticket in
-            guard seenWins.insert(ticket.no).inserted else { return false }
-            if let firstSnapshotTime, let at = ticket.markAt { return at >= firstSnapshotTime }
-            return true
-        }
-        guard var latest = fresh.max(by: { ($0.markAt ?? 0) < ($1.markAt ?? 0) }) else { return }
-        if let previous = winNotice?.latest, (previous.markAt ?? 0) > (latest.markAt ?? 0) {
-            latest = previous
-        }
-        winNotice = WinNotice(latest: latest, count: (winNotice?.count ?? 0) + fresh.count)
     }
 
-    private func call(_ action: String) {
-        guard !busy else { return }
+    private func observeWins() {
+        // 按本次启动时间识别新单，首次连接耗时较长时也能补报。先判断，再写入本地账本。
+        let fresh = history.won.contains { ticket in
+            guard ledger.receipts[ticket.no] == nil, !seenWins.contains(ticket.no) else { return false }
+            if let at = ticket.markAt { return at >= sessionStart }
+            return lastRefresh != nil
+        }
+        seenWins.formUnion(history.won.map(\.no))
+        if fresh { onWin() }
+    }
+
+    // 轻量同步直接读取扩展已保存的活动，不访问业务站点，不更改服务器文件。
+    private static let quickCommand = #"""
+    cd /home/ubuntu/grab && timeout 4s python3 -B - <<'PY'
+    import json, time
+    import app_backend as backend
+    # 只取后台已有活动，不触发队列查询或构建检查。
+    backend.EXPR = """(async()=>{const g=await chrome.storage.local.get('recentActivity');
+    const d=globalThis.grabAssistantPollDiagnostics?.();
+    return JSON.stringify({activity:g.recentActivity||[],alive:!!d?.alive});})()"""
+    state = backend.active("grab-chrome")
+    snap = backend.page_snapshot() if state == "active" else {}
+    print(json.dumps({"ok":state in ("active","inactive","failed") and (state!="active" or "activity" in snap),
+        "serverEpochMs":int(time.time()*1000), "status":{"chrome":state, "monitorAlive":snap.get("alive",False)},
+        "tickets":backend.build_tickets(snap.get("activity",[])),"partial":True},separators=(",",":")))
+    PY
+    """#
+
+    private func call(_ action: String, automatic: Bool = false) {
+        if inFlight {
+            if !automatic && queuedAction == nil {
+                queuedAction = action
+                busy = true
+            }
+            return
+        }
+        inFlight = true
         lastRequestAt = .now
-        busy = true
-        let remote = "python3 /home/ubuntu/grab/app_backend.py \(action)"
-        let args = ["-p", "liu03260597", "ssh", "-o", "StrictHostKeyChecking=no",
-                    "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=15",
-                    "-o", "ServerAliveInterval=5",
-                    "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/grab-ssh-%r@%h:%p",
-                    "-o", "ControlPersist=300", host, remote]
-        Task.detached(priority: .userInitiated) {
-            var attempt = Self.shell("/opt/homebrew/bin/sshpass", args)
-            // 建主连接偶发被掐（网络丢包/防爆破），失败就重试，最多 3 次；
-            // 主连接一旦建立，后续 300 秒内都复用同一条，不再重复握手。
-            for _ in 0..<2 {
-                if case .success = attempt { break }
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                attempt = Self.shell("/opt/homebrew/bin/sshpass", args)
+        if action != "quick" { lastFullAt = lastRequestAt }
+        if !automatic || status == nil { busy = true }
+        let reading = action == "quick" || action == "status"
+        let remote = action == "quick" ? Self.quickCommand :
+            "timeout \(reading ? 5 : 45)s python3 /home/ubuntu/grab/app_backend.py \(action)"
+        let password = "liu03260597"
+        let args = ["-e", "/usr/bin/ssh", "-T", "-o", "StrictHostKeyChecking=yes",
+                    "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=3", "-o", "ServerAliveCountMax=2",
+                    "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/grab-%C",
+                    "-o", "ControlPersist=120", "-o", "LogLevel=ERROR", host, remote]
+        Task {
+            let result = await Task.detached(priority: .utility) {
+                Self.shell(password, args, timeout: reading ? 9 : 55)
+            }.value
+            self.inFlight = false
+            if self.busy { self.busy = false }
+            switch result {
+            case .success(let payload):
+                self.apply(payload, action: action)
+            case .failure(let err):
+                self.recordFailure(err, automatic: automatic, reading: reading)
             }
-            let result = attempt
-            await MainActor.run {
-                self.busy = false
-                switch result {
-                case .success(let payload):
-                    self.apply(payload, action: action)
-                case .failure(let err):
-                    if !self.actionNote.isEmpty { self.actionNote = "" }
-                    if self.banner != err.message { self.banner = err.message }
-                }
+            if let next = self.queuedAction {
+                self.queuedAction = nil
+                self.call(next)
             }
+        }
+    }
+
+    private func recordFailure(_ error: ShellError, automatic: Bool, reading: Bool) {
+        failures += 1
+        if !reconnecting { reconnecting = true }
+        if !actionNote.isEmpty { actionNote = "" }
+        // 不重放启动、停止命令。自动读取在下一次定时同步时重试。
+        if !reading { banner = "操作结果尚未确认，请刷新核对。\(error.message)" }
+        else if !automatic || failures >= 3 {
+            let prefix = lastRefresh == nil ? "同步暂时不可用" : "同步中断，保留上次数据"
+            let text = "\(prefix) · \(error.message)"
+            if banner != text { banner = text }
         }
     }
 
     private func apply(_ payload: Payload, action: String) {
         if banner != nil { banner = nil }
-        if status != payload.status { status = payload.status }
+        failures = 0
+        if reconnecting { reconnecting = false }
+        var state = payload.status
+        if payload.partial == true, let old = status, old.chrome == state.chrome {
+            state = Status(chrome: state.chrome, monitorAlive: state.monitorAlive, intervalMs: old.intervalMs,
+                           errors: old.errors, buildOk: old.buildOk, check: old.check, review: old.review,
+                           tokens: old.tokens, pool: old.pool, loggedIn: old.loggedIn)
+        }
+        if status != state { status = state }
+        let day = Receipt.day(payload.serverEpochMs ?? Date().timeIntervalSince1970 * 1000)
+        var statsChanged = ledger.recordDay(day)
         let changed = history.all != payload.tickets
         if changed {
             history = TicketHistory(payload.tickets)
+            observeWins()
+            let receipts = history.won.compactMap { ticket -> Receipt? in
+                guard let time = ticket.markAt else { return nil }
+                return Receipt(no: ticket.no, markAt: time, latencyMs: ticket.latencyMs)
+            }
+            if ledger.merge(receipts) { statsChanged = true }
         }
-        if changed || !hasWinBaseline {
-            observeWins(in: payload)
-        }
+        updateDay(force: statsChanged)
         lastRefresh = Date()
         switch action {
         case "start": actionNote = "已发送启动命令"
@@ -208,21 +337,42 @@ final class Model: ObservableObject {
         }
     }
 
-    nonisolated private static func shell(_ path: String, _ args: [String]) -> Result<Payload, ShellError> {
+    nonisolated private static func shell(_ password: String, _ args: [String], timeout: Double) -> Result<Payload, ShellError> {
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
+        proc.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/sshpass")
         proc.arguments = args
-        let out = Pipe(), err = Pipe()
-        proc.standardOutput = out
-        proc.standardError = err
+        proc.environment = ProcessInfo.processInfo.environment.merging(["SSHPASS": password]) { _, new in new }
+        proc.standardInput = FileHandle.nullDevice
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
         do { try proc.run() } catch { return .failure(ShellError(message: error.localizedDescription)) }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+
+        // 同时读取命令输出和错误，避免管道写满。对卡死的 SSH 会话设置总时限。
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let handle = pipe.fileHandleForReading
+        var fd = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        var data = Data()
+        while true {
+            if ContinuousClock.now >= deadline {
+                if proc.isRunning { proc.terminate() }
+                return .failure(ShellError(message: "读取超时"))
+            }
+            let result = poll(&fd, 1, 250)
+            if result == 0 || (result == -1 && errno == EINTR) { continue }
+            guard result > 0, let chunk = try? handle.read(upToCount: 65536), !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
         proc.waitUntilExit()
         if proc.terminationStatus != 0 || data.isEmpty {
-            let detail = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let reason = detail.isEmpty ? "ssh 退出码 \(proc.terminationStatus)" : detail
-            return .failure(ShellError(message: "连不上服务器：\(reason)"))
+            let detail = String(decoding: data.prefix(512), as: UTF8.self)
+            let reason: String
+            if detail.contains("Permission denied") { reason = "服务器登录失败" }
+            else if detail.contains("Host key verification failed") { reason = "服务器身份校验失败" }
+            else if proc.terminationStatus == 124 || detail.contains("timed out") { reason = "读取超时" }
+            else if detail.contains("Connection closed") || detail.contains("reset by peer") { reason = "连接被关闭" }
+            else { reason = "未收到有效响应（\(proc.terminationStatus)）" }
+            return .failure(ShellError(message: reason))
         }
         return decodeSnapshot(data)
     }
@@ -234,6 +384,9 @@ final class Model: ObservableObject {
         do {
             var payload = try JSONDecoder().decode(Payload.self, from: data[start...])
             guard payload.ok else { return .failure(ShellError(message: "未能读取工单状态")) }
+            if payload.status.running && payload.status.monitorAlive != true && payload.tickets.isEmpty && payload.status.intervalMs == nil {
+                return .failure(ShellError(message: "暂未读到监控页面"))
+            }
             // 服务器通常已按入队时间倒序返回，兼容旧版乱序记录。
             if zip(payload.tickets, payload.tickets.dropFirst()).contains(where: {
                 ($0.queuedAt ?? 0) < ($1.queuedAt ?? 0)
@@ -251,6 +404,7 @@ final class Model: ObservableObject {
 
 private let clock: DateFormatter = {
     let f = DateFormatter()
+    f.timeZone = TimeZone(secondsFromGMT: 28800)
     f.dateFormat = "HH:mm:ss.SSS"
     return f
 }()
@@ -265,96 +419,84 @@ func timeString(_ epochMs: Double?) -> String {
     return clock.string(from: Date(timeIntervalSince1970: epochMs / 1000))
 }
 
-// MARK: - 新单提醒
+// MARK: - 桌面提醒
 
-// 图层只在出现新单时创建。颜色和亮度由 Core Animation 插值，SwiftUI 不再逐帧构造视图。
-struct RainbowEdge: NSViewRepresentable {
-    let animating: Bool
+// 只接收一次提示事件，浮窗不接触工单号、数量或业务文案。
+@MainActor
+final class M4Notice: NSPanel {
+    static let shared = M4Notice()
+    static let message = "M4提示......."
+    private var dismissal: Task<Void, Never>?
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        let gradient = CAGradientLayer()
-        gradient.startPoint = CGPoint(x: 0, y: 0.5)
-        gradient.endPoint = CGPoint(x: 1, y: 0.5)
-        gradient.cornerRadius = 25
-        gradient.colors = Self.colors.map(\.cgColor)
-        view.layer = gradient
-        view.wantsLayer = true
-        return view
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    private init() {
+        let bounds = NSRect(x: 0, y: 0, width: 318, height: 72)
+        super.init(contentRect: bounds, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isExcludedFromWindowsMenu = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        canHide = false
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        animationBehavior = .none
+
+        let card = NSVisualEffectView(frame: bounds)
+        card.material = .popover
+        card.blendingMode = .behindWindow
+        card.state = .active
+        card.wantsLayer = true
+        card.layer?.cornerRadius = 18
+        card.layer?.cornerCurve = .continuous
+        card.layer?.masksToBounds = true
+        contentView = card
+
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.frame = NSRect(x: 13, y: 12, width: 48, height: 48)
+        icon.setAccessibilityElement(false)
+        card.addSubview(icon)
+
+        let label = NSTextField(labelWithString: Self.message)
+        label.font = .systemFont(ofSize: 15, weight: .semibold)
+        label.sizeToFit()
+        label.setFrameOrigin(NSPoint(x: 72, y: floor((bounds.height - label.frame.height) / 2)))
+        card.addSubview(label)
+
+        let close = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill",
+                                           accessibilityDescription: "关闭")!,
+                             target: self, action: #selector(dismiss))
+        close.isBordered = false
+        close.contentTintColor = .secondaryLabelColor
+        close.imagePosition = .imageOnly
+        close.frame = NSRect(x: bounds.width - 42, y: 22, width: 28, height: 28)
+        card.addSubview(close)
     }
 
-    private static let colors: [NSColor] = [
-        .systemPink, .systemOrange, .systemYellow, .systemGreen,
-        .systemTeal, .systemBlue, .systemIndigo, .systemPurple
-    ]
+    func show() {
+        let pointer = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        setFrameTopLeftPoint(NSPoint(x: area.maxX - frame.width - 16, y: area.maxY - 14))
+        orderFrontRegardless()
 
-    func updateNSView(_ view: NSView, context: Context) {
-        guard let layer = view.layer else { return }
-        if !animating {
-            layer.removeAnimation(forKey: "rainbow")
-            return
+        // 重叠的提示复用同一窗口，只延长停留时间。
+        dismissal?.cancel()
+        dismissal = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            self?.dismiss()
         }
-        guard layer.animation(forKey: "rainbow") == nil else { return }
-        let cycle = CAKeyframeAnimation(keyPath: "colors")
-        let palette = Self.colors
-        cycle.values = (0...palette.count).map { step in
-            palette.indices.map { i in
-                let color = palette[(i + step) % palette.count]
-                return color.withAlphaComponent(step.isMultiple(of: 2) ? 1 : 0.45).cgColor
-            }
-        }
-        cycle.duration = 9.6
-        cycle.repeatCount = .infinity
-        cycle.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 12)
-        layer.add(cycle, forKey: "rainbow")
     }
-}
 
-struct WinNoticeView: View {
-    let notice: WinNotice
-    let visible: Bool
-    let dismiss: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 23, weight: .medium))
-                .foregroundStyle(.green)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(notice.count == 1 ? "抢到新单" : "已抢到 \(notice.count) 单")
-                    .font(.headline)
-                Text(notice.latest.no)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(notice.latest.no)
-            }
-            .accessibilityElement(children: .combine)
-            Button(action: dismiss) {
-                Image(systemName: "xmark.circle.fill")
-                    .symbolRenderingMode(.hierarchical)
-                    .font(.system(size: 17))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭抢单提示")
-            .help("关闭抢单提示")
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 7)
-        .frame(height: 46)
-        .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
-        .padding(2)
-        .background {
-            RainbowEdge(animating: visible && !reduceMotion)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+    @objc private func dismiss() {
+        dismissal?.cancel()
+        dismissal = nil
+        orderOut(nil)
     }
 }
 
@@ -363,6 +505,7 @@ struct WinNoticeView: View {
 struct Sidebar: View {
     let status: Status?
     let refreshFailed: Bool
+    let reconnecting: Bool
     let history: TicketHistory
     @Binding var filter: TicketFilter
     @Binding var autoRefresh: Bool
@@ -372,7 +515,7 @@ struct Sidebar: View {
             serviceState
                 .padding(.horizontal, 9)
                 .padding(.bottom, 22)
-            sectionTitle("工单记录")
+            sectionTitle("近期工单")
             ForEach(TicketFilter.allCases) { item in
                 filterButton(item)
             }
@@ -380,7 +523,9 @@ struct Sidebar: View {
             value("需核对", status?.check)
             value("待审核", status?.review)
             sectionTitle("运行状态").padding(.top, 20)
-            value("轮询间隔", status?.intervalMs, suffix: " ms")
+            loginValue
+            value("服务器查单", status?.intervalMs, suffix: " ms")
+                .help("服务器检查队列的间隔，与本机同步频率相互独立。")
             value("查询错误", status?.errors, warning: (status?.errors ?? 0) > 0)
             value("令牌", status?.tokens, warning: status?.tokens.map { $0 < 10 } == true)
             value("预解", status?.pool)
@@ -397,7 +542,7 @@ struct Sidebar: View {
             Toggle(isOn: $autoRefresh) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("自动刷新")
-                    Text("窗口可见时每 20 秒").font(.caption).foregroundStyle(.secondary)
+                    Text("工单 3 秒 · 概况 30 秒").font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -418,8 +563,8 @@ struct Sidebar: View {
         let title: String
         let detail: String
         let color: Color
-        if refreshFailed {
-            title = "刷新失败"
+        if refreshFailed || reconnecting {
+            title = refreshFailed ? "同步中断" : "正在重连"
             detail = status == nil ? "暂无数据" : "显示上次数据"
             color = .orange
         } else if status == nil {
@@ -489,9 +634,101 @@ struct Sidebar: View {
         .frame(height: 27)
         .padding(.horizontal, 10)
     }
+
+    /// 登录状态行：已登录（绿）/ 已丢失（红），与顶栏徽章联动。
+    private var loginValue: some View {
+        let ok = status?.loggedIn
+        let color: Color = ok == true ? .green : (ok == false ? .red : .secondary)
+        let text = ok == nil ? "—" : (ok! ? "已登录" : "已丢失")
+        return HStack {
+            Text("登录状态")
+            Spacer()
+            Text(text)
+                .monospacedDigit()
+                .foregroundStyle(color)
+        }
+        .frame(height: 27)
+        .padding(.horizontal, 10)
+        .help("登录态约 24 小时失效；丢失后服务器看门狗每 5 分钟自动重新登录。")
+    }
 }
 
 // MARK: - 接单概览与工单列表
+
+struct DailyOverview: View, Equatable {
+    let stats: DailyStats
+    @State private var showingDays = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.stats == rhs.stats }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("近 7 天").font(.caption).foregroundStyle(.secondary)
+                Text("\(stats.week) 单").font(.headline).monospacedDigit()
+            }
+            .frame(width: 70, alignment: .leading)
+            Divider().frame(height: 28)
+            ForEach(0..<7, id: \.self) { index in
+                dayCell(offset: 6 - index)
+            }
+            Button { showingDays.toggle() } label: {
+                Label("每日明细", systemImage: "calendar")
+            }
+            .buttonStyle(.borderless)
+            .fixedSize()
+            .popover(isPresented: $showingDays, arrowEdge: .bottom) { details }
+        }
+    }
+
+    private func dayCell(offset: Int) -> some View {
+        let day = stats.day - offset
+        let date = Receipt.date(day)
+        let label = String(date.suffix(5)).replacingOccurrences(of: "-", with: "/")
+        let amount = stats.counts[day] ?? 0
+        let color: Color = offset == 0 ? .accentColor : (amount == 0 ? .secondary : .primary)
+        return VStack(spacing: 3) {
+            Text(offset == 0 ? "今天" : offset == 1 ? "昨天" : label)
+                .font(.caption)
+                .foregroundStyle(offset == 0 ? Color.accentColor : .secondary)
+            Text(stats.counts[day]?.formatted() ?? "—").font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(color)
+        }
+        .frame(maxWidth: .infinity, minHeight: 43)
+        .background(offset == 0 ? Color.accentColor.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .help(stats.counts[day] == nil ? "\(date) · 无同步记录" : "\(date) · 已记录 \(amount) 单")
+    }
+
+    private var details: some View {
+        let first = min(stats.counts.keys.min() ?? stats.day, stats.day - 6)
+        let peak = max(1, stats.counts.values.max() ?? 0)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("每日抢到单数").font(.headline)
+            Text("按北京时间的接手日期统计，同一工单只计一次。「—」表示当天没有同步记录。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 9) {
+                    ForEach(0..<(stats.day - first + 1), id: \.self) { index in
+                        detailRow(day: stats.day - index, peak: peak)
+                    }
+                }
+            }
+            .frame(height: 228)
+        }
+        .padding(18).frame(width: 344)
+    }
+
+    private func detailRow(day: Int, peak: Int) -> some View {
+        let n = stats.counts[day] ?? 0
+        return HStack {
+            Text(Receipt.date(day)).monospacedDigit()
+            Spacer()
+            ProgressView(value: Double(n), total: Double(peak)).frame(width: 110)
+            Text(stats.counts[day] == nil ? "—" : "\(n) 单").monospacedDigit().frame(width: 60, alignment: .trailing)
+        }
+    }
+}
 
 struct WinSummary: View, Equatable {
     let count: Int?
@@ -500,11 +737,11 @@ struct WinSummary: View, Equatable {
 
     var body: some View {
         HStack(spacing: 20) {
-            metric("抢到工单", count?.formatted() ?? "—", "单", "checkmark.circle.fill", .blue)
+            metric("今日抢到", count?.formatted() ?? "—", "单", "checkmark.circle.fill", .blue)
             Divider()
-            metric("接手耗时中位数", duration(median), "ms", "timer", .indigo)
+            metric("今日耗时中位数", duration(median), "ms", "timer", .indigo)
             Divider()
-            metric("最快接手", duration(best), "ms", "bolt.fill", .teal)
+            metric("今日最快", duration(best), "ms", "bolt.fill", .teal)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 16)
@@ -560,10 +797,12 @@ struct TicketTable: View, Equatable {
             .width(min: 80, ideal: 84)
             TableColumn("入队时间") { ticket in
                 Text(timeString(ticket.queuedAt)).monospacedDigit()
+                    .help(ticket.queuedAt.map { Receipt.date(Receipt.day($0)) } ?? "—")
             }
             .width(min: 82, ideal: 92)
             TableColumn("确认 / 发现") { ticket in
                 Text(timeString(ticket.markAt)).monospacedDigit()
+                    .help(ticket.markAt.map { Receipt.date(Receipt.day($0)) } ?? "—")
             }
             .width(min: 82, ideal: 92)
             TableColumn("耗时") { ticket in
@@ -628,14 +867,12 @@ struct TicketTable: View, Equatable {
 
 struct ContentView: View {
     @EnvironmentObject var model: Model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter = TicketFilter.all
     @State private var autoRefresh = true
-    @State private var visible = false
 
     var body: some View {
         HStack(spacing: 0) {
-            Sidebar(status: model.status, refreshFailed: model.banner != nil,
+            Sidebar(status: model.status, refreshFailed: model.banner != nil, reconnecting: model.reconnecting,
                     history: model.history, filter: $filter, autoRefresh: $autoRefresh)
             Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1)
             VStack(alignment: .leading, spacing: 0) {
@@ -651,15 +888,19 @@ struct ContentView: View {
                         .padding(.horizontal, 22)
                         .padding(.bottom, 12)
                 }
-                WinSummary(count: model.status == nil ? nil : model.history.won.count,
-                           median: model.history.median, best: model.history.best)
+                WinSummary(count: model.stats.counts[model.stats.day],
+                           median: model.stats.median, best: model.stats.best)
                     .equatable()
                     .padding(.horizontal, 22)
-                    .padding(.bottom, 20)
+                    .padding(.bottom, 9)
+                DailyOverview(stats: model.stats)
+                    .equatable()
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 15)
                 HStack(spacing: 7) {
                     Text(filter.rawValue).font(.headline)
                     if model.status != nil {
-                        Text("\(model.history.rows(for: filter).count) 条")
+                        Text("近期 \(model.history.rows(for: filter).count) 条")
                             .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
@@ -691,17 +932,13 @@ struct ContentView: View {
                     .help("刷新工单（⌘R）")
             }
         }
-        .onAppear { updateVisibility() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeOcclusionStateNotification)) { _ in
-            updateVisibility()
+        .onAppear { model.updateDay() }
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NSCalendarDayChanged)) { _ in
+            model.updateDay()
         }
-        .task(id: visible && autoRefresh) {
-            if visible && autoRefresh { await model.refreshWhileVisible() }
+        .task(id: autoRefresh) {
+            if autoRefresh { await model.syncLoop() }
         }
-    }
-
-    private func updateVisibility() {
-        visible = NSApp.occlusionState.contains(.visible)
     }
 
     private var loadingMessage: String? {
@@ -716,6 +953,7 @@ struct ContentView: View {
                 HStack(spacing: 12) {
                     Text("接单概览").font(.system(size: 24, weight: .semibold))
                     statusBadge
+                    loginBadge
                 }
                 Group {
                     if model.busy {
@@ -731,21 +969,32 @@ struct ContentView: View {
                 .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
             Spacer()
-            if let notice = model.winNotice {
-                WinNoticeView(notice: notice, visible: visible, dismiss: model.dismissWinNotice)
-                    .transition(.opacity)
-            }
         }
         .frame(minHeight: 52)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.winNotice != nil)
     }
 
     /// 大号状态徽章：一眼看清插件是「运行中」还是「已停止」。
     private var statusBadge: some View {
         let known = model.status != nil
         let running = model.status?.running == true
-        let color: Color = !known ? .secondary : (running ? .green : .red)
-        let text = !known ? "连接中" : (running ? "运行中" : "已停止")
+        let stale = model.banner != nil || model.reconnecting
+        let color: Color = stale ? .orange : !known ? .secondary : (running ? .green : .red)
+        let text = stale ? (model.banner != nil ? "状态待确认" : "正在重连") : !known ? "连接中" : (running ? "运行中" : "已停止")
+        return HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 10, height: 10)
+            Text(text).font(.system(size: 14, weight: .bold)).foregroundStyle(color)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.15), in: Capsule())
+    }
+
+    /// 登录状态徽章：绿色=已登录，红色=登录已丢失（服务器看门狗会自动重登）。
+    private var loginBadge: some View {
+        let known = model.status?.loggedIn != nil
+        let ok = model.status?.loggedIn == true
+        let color: Color = !known ? .secondary : (ok ? .green : .red)
+        let text = !known ? "登录…" : (ok ? "已登录" : "登录丢失")
         return HStack(spacing: 6) {
             Circle().fill(color).frame(width: 10, height: 10)
             Text(text).font(.system(size: 14, weight: .bold)).foregroundStyle(color)
@@ -758,10 +1007,11 @@ struct ContentView: View {
     private var footer: some View {
         HStack(spacing: 7) {
             Image(systemName: "info.circle")
-            Text("丢失耗时按发现工单已被接手的时间计算。")
-                .help("抢到耗时从入队算到确认接手。审核类工单的入队时刻通常接近审核接手时刻。")
+            Text("按北京时间统计本机记录的成功单，离线期间可能漏记。")
+                .help("今日耗时只计算有有效耗时的成功单。丢失耗时从入队算到发现工单已被接手。")
             Spacer()
             if !model.actionNote.isEmpty { Text(model.actionNote) }
+            else if !autoRefresh { Text("自动刷新已关") }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -772,7 +1022,7 @@ struct ContentView: View {
 
 @main
 struct GrabApp: App {
-    @StateObject private var model = Model()
+    @StateObject private var model = Model(onWin: { M4Notice.shared.show() })
     var body: some Scene {
         WindowGroup("抢单助手") {
             ContentView().environmentObject(model)

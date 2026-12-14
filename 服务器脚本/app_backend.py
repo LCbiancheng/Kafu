@@ -22,10 +22,12 @@ EXPR = (
     "const gd=globalThis.grabAssistantGuardMode?grabAssistantGuardMode():null;"
     "const qs=async t=>{const r=await fetch('/api/admin/queue?tab='+t,{credentials:'same-origin',cache:'no-store'});"
     "const j=await r.json();return (j.items||[]).length};"
+    "const lg=async()=>{try{const r=await fetch('/api/admin/queue?tab=check',{credentials:'same-origin',cache:'no-store'});"
+    "return !(r.status===401||(r.redirected&&new URL(r.url).pathname==='/admin/login'));}catch(e){return false;}};"
     "return JSON.stringify({diag:{alive:d&&d.alive,mode:d&&d.polling&&d.polling.mode,ms:d&&d.intervalMs,"
     "fetches:d&&d.stats&&d.stats.fetches,errs:d&&d.stats&&d.stats.fetchErrors,lastError:d&&d.stats&&d.stats.lastError,"
     "warmAge:w?Date.now()-JSON.parse(w).at:null},tokens:tk,pool:(pool||[]).length,guard:gd,"
-    "queues:{check:await qs('check'),review:await qs('review')},activity:(g.recentActivity||[])})})()"
+    "queues:{check:await qs('check'),review:await qs('review')},loginOk:await lg(),activity:(g.recentActivity||[])})})()"
 )
 
 ADMINS = {"17": "客服无感", "54": "客服四季豆", "47": "我们", "55": "客服小羊",
@@ -220,6 +222,7 @@ def main():
             "fetches": diag.get("fetches"),
             "errors": diag.get("errs"),
             "lastError": diag.get("lastError") or "",
+            "loggedIn": snap.get("loginOk"),
             "warmAgeMs": diag.get("warmAge"),
             "buildOk": not (build.get("mismatch") or []),
             "buildMismatch": build.get("mismatch") or [],

@@ -2,7 +2,8 @@
 # 抢单健康看门狗：先自愈登录态，再体检；连续 3 次体检异常才重启 Chrome
 FAIL_FILE=/home/ubuntu/grab/watchdog_fails
 # 登录态自愈：页面落到 /admin/login 或队列接口 401 时，自动用 .login 里的凭据重登
-/home/ubuntu/grab/relogin.py 2>&1 | tail -1
+# 用 python3 显式调用，避免部署后脚本失去执行权限（x 位）导致静默失效。
+python3 /home/ubuntu/grab/relogin.py 2>&1 | tail -1
 if /home/ubuntu/grab/health.py 2>&1 | grep -q "✓ 正常"; then
   echo 0 > "$FAIL_FILE"
   echo "watchdog: 正常"
