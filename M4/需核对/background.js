@@ -22,6 +22,28 @@ function queueActivity(value) {
   }).catch(() => {});
 }
 
+// 抢到单后推送到手机（Bark）。推送地址存在 chrome.storage.local.barkUrl，
+// 不写进代码库；抢单成功后异步触发，失败静默，绝不阻塞或影响接单流程。
+function pushBarkWin(ticketNo) {
+  const no = String(ticketNo || "");
+  try {
+    chrome.storage.local.get(["barkUrl", "barkSeen"]).then(({ barkUrl, barkSeen }) => {
+      if (typeof barkUrl !== "string" || !/^https:\/\/api\.day\.app\//.test(barkUrl)) return;
+      const now = Date.now();
+      const seen = (barkSeen && typeof barkSeen === "object") ? barkSeen : {};
+      if (no && seen[no] && now - seen[no] < 60000) return; // 同一单 60 秒内只推一次，避免验证路径重复触发
+      if (no) {
+        seen[no] = now;
+        for (const key of Object.keys(seen)) if (now - seen[key] > 600000) delete seen[key];
+        chrome.storage.local.set({ barkSeen: seen }).catch(() => {});
+      }
+      const title = encodeURIComponent("抢到单了");
+      const body = encodeURIComponent(no || "新工单");
+      fetch(barkUrl.replace(/\/+$/, "") + "/" + title + "/" + body, { method: "GET", cache: "no-store" }).catch(() => {});
+    }).catch(() => {});
+  } catch {}
+}
+
 function focusTab(tab) {
   if (!tab || typeof tab.id !== "number" || typeof tab.windowId !== "number") return;
 
@@ -67,6 +89,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return;
   }
   if (message?.action === "claimConfirmed") {
+    pushBarkWin(message.ticketNo);
     const held = reservations.get(message.ticketNo);
     let ownSite = false;
     try { const url = new URL(sender.tab?.url || ""); ownSite = url.origin === new URL(globalThis.grabAssistantQueue.url).origin && url.pathname.startsWith("/admin/"); } catch {}

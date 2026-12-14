@@ -59,9 +59,10 @@
     "default_title": "需核对助手"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; worker-src 'self'; connect-src 'self'; img-src 'self' data: blob:;"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; worker-src 'self'; connect-src 'self' https://api.day.app; img-src 'self' data: blob:;"
   },
   "host_permissions": [
-    "https://kefu.ttzzaaww.shop/*"
+    "https://kefu.ttzzaaww.shop/*",
+    "https://api.day.app/*"
   ]
 }
