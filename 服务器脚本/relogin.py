@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 登录态自愈：页面落到 /admin/login 或队列接口返回 401 时，自动用本地凭据重登再导航回队列。
+# 登录态自愈：页面落到 /admin/login 或队列接口 401 时，自动用 .login 里的凭据重登再导航回队列页。
 # 凭据从 /home/ubuntu/grab/.login（两行：用户名、密码，chmod 600）读取，不写进代码。
 import sys, time, os
 sys.path.insert(0, "/home/ubuntu/grab")
@@ -29,24 +29,27 @@ def creds():
 
 
 def main_ctx(c):
+    """返回页面主世界的 context id（清掉历史事件，取最新的那个）。"""
+    c.events = []
     c.call("Runtime.enable")
-    c.pump(0.3)
+    c.pump(0.4)
+    found = None
     for m in c.events:
         if m.get("method") == "Runtime.executionContextCreated":
             ctx = m["params"]["context"]
             if (ctx.get("auxData") or {}).get("isDefault"):
-                return ctx["id"]
-    return None
+                found = ctx["id"]
+    return found
 
 
 def do_login(c, user, pwd):
     c.call("Page.navigate", {"url": LOGIN_URL})
-    time.sleep(3.5)
+    time.sleep(4)
     cid = main_ctx(c)
     print("relogin 填表:", c.evaluate(FILL_JS % (user, pwd), cid))
     time.sleep(0.6)
     print("relogin 提交:", c.evaluate(SUBMIT_JS, cid))
-    time.sleep(5)
+    time.sleep(6)
 
 
 def main():
