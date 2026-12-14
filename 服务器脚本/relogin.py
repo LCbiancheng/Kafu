@@ -18,8 +18,10 @@ FILL_JS = (
 )
 SUBMIT_JS = ("(()=>{const b=Array.from(document.querySelectorAll('button')).find(x=>x.textContent.trim()==='登录');"
              "if(b){b.click();return 'clicked';}return 'no button';})()")
-API_JS = ("(async()=>{try{const r=await fetch('/api/admin/queue?tab=check',{credentials:'same-origin',cache:'no-store'});"
-          "return r.status;}catch(e){return 0;}})()")
+API_JS = ("(async()=>{try{const r=await fetch('/api/admin/queue?tab=check',{credentials:'same-origin',cache:'no-store',"
+          "headers:{Accept:'application/json'}});"
+          "if(r.status===401||(r.redirected&&new URL(r.url).pathname==='/admin/login'))return 'login';"
+          "return 'ok';}catch(e){return 'err';}})()")
 
 
 def creds():
@@ -66,9 +68,9 @@ def main():
         c.call("Page.enable")
         cid = main_ctx(c)
         on_login = "admin/login" in t.get("url", "")
-        status = c.evaluate(API_JS, cid) if cid is not None else 0
-        if not on_login and status == 200:
-            print("relogin: 已登录（API 200），跳过")
+        status = c.evaluate(API_JS, cid) if cid is not None else "err"
+        if not on_login and status == "ok":
+            print("relogin: 已登录（API ok），跳过")
             return 0
         print("relogin: on_login=%s api=%s，开始重新登录" % (on_login, status))
         do_login(c, user, pwd)
