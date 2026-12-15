@@ -1024,7 +1024,7 @@ struct ContentView: View {
 struct GrabApp: App {
     @StateObject private var model = Model(onWin: { M4Notice.shared.show() })
     var body: some Scene {
-        WindowGroup("抢单助手") {
+        WindowGroup("M4") {
             ContentView().environmentObject(model)
         }
         .defaultSize(width: 1040, height: 760)

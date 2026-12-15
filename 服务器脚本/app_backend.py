@@ -7,7 +7,7 @@
   python3 app_backend.py start      # 启动抢单后返回 JSON
   python3 app_backend.py stop       # 停止抢单后返回 JSON
 """
-import json, re, subprocess, sys, time, datetime, collections
+import json, re, subprocess, sys, time, datetime, collections, urllib.request
 
 GRAB = "/home/ubuntu/grab"
 sys.path.insert(0, GRAB)
@@ -191,7 +191,17 @@ def main():
     if action == "start":
         sh("sudo -n systemctl enable grab-chrome; sudo -n systemctl start grab-chrome", 90)
         sh("sudo -n systemctl enable --now grab-watchdog.timer", 60)
-        time.sleep(3)
+        # 等 Chrome/CDP 起来后立刻补一次登录自愈：登录态约 24h 过期，
+        # 过期的会话会让启动后停在 /admin/login，页面监控起不来（UI 一直「状态待确认」）。
+        for _ in range(12):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=2).read()
+                break
+            except Exception:
+                time.sleep(1)
+        time.sleep(2)
+        sh("python3 /home/ubuntu/grab/relogin.py", 60)
+        time.sleep(2)
     elif action == "stop":
         sh("sudo -n systemctl disable --now grab-watchdog.timer", 60)
         sh("sudo -n systemctl stop grab-chrome; sudo -n systemctl disable grab-chrome", 90)

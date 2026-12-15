@@ -14,7 +14,7 @@ else
   echo "watchdog: 异常第 $FAILS 次"
   if [ "$FAILS" -ge 3 ]; then
     echo "watchdog: 连续 3 次异常，重启 grab-chrome"
-    systemctl restart grab-chrome
+    sudo -n systemctl restart grab-chrome
     echo 0 > "$FAIL_FILE"
   fi
 fi

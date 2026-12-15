@@ -1,11 +1,11 @@
 #!/bin/bash
-# 构建 macOS 原生客户端到 ~/Desktop/抢单助手.app
+# 构建 macOS 原生客户端到 ~/Desktop/M4.app
 set -e
 cd "$(dirname "$0")"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-APP="$TMP/抢单助手.app"
-DEST="$HOME/Desktop/抢单助手.app"
+APP="$TMP/M4.app"
+DEST="$HOME/Desktop/M4.app"
 ICONSET="$TMP/M4.iconset"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$ICONSET"
 for size in 16 32 128 256 512; do
@@ -15,15 +15,15 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/M4.icns"
 swiftc -parse-as-library -O -target arm64-apple-macos13.0 -o "$TMP/GrabApp" \
   GrabApp.swift -framework SwiftUI -framework AppKit
-cp "$TMP/GrabApp" "$APP/Contents/MacOS/抢单助手"
+cp "$TMP/GrabApp" "$APP/Contents/MacOS/M4"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>抢单助手</string>
-  <key>CFBundleDisplayName</key><string>抢单助手</string>
-  <key>CFBundleExecutable</key><string>抢单助手</string>
+  <key>CFBundleName</key><string>M4</string>
+  <key>CFBundleDisplayName</key><string>M4</string>
+  <key>CFBundleExecutable</key><string>M4</string>
   <key>CFBundleIdentifier</key><string>local.grabassistant.app</string>
   <key>CFBundleIconFile</key><string>M4.icns</string>
   <key>CFBundleVersion</key><string>1.1</string>
