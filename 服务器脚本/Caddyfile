@@ -1,0 +1,11 @@
+# M4 手机控制入口（Caddy 自动申请 Let's Encrypt 证书并反代本机 8787）
+# 实际地址：https://152-32-233-173.sslip.io/<token>/
+152-32-233-173.sslip.io {
+    reverse_proxy 127.0.0.1:8787
+    header {
+        -Server
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy no-referrer
+    }
+}

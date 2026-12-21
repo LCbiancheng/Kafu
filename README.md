@@ -18,3 +18,15 @@ Chrome MV3 扩展 + 洛杉矶服务器常驻运行 + macOS 原生客户端。
   成功后给目标客服的 Bark 推送一条「开始工作了〈客服名〉ヾ(◍°∇°◍)ﾉﾞ」，正文是「工单TP…需要你处理哦」。
 - 目标客服的 Bark 地址保存在服务器的 `/home/ubuntu/grab/.bark_agents.json`
   （`{"54":"https://api.day.app/<key>","55":"..."}`，chmod 600，不进代码库）。
+
+## 手机开关（不依赖 Bark）
+
+- Bark 是「服务器 → 手机」的单向推送，手机不能通过它发指令回来；手机开关走单独的 HTTPS 控制入口。
+- 控制页：`https://152-32-233-173.sslip.io/<token>/`，token 在服务器
+  `/home/ubuntu/grab/.control_token`（chmod 600，不进代码库）。
+- 页面里是「启动抢单 / 停止抢单」两个按钮和运行状态；也可以把
+  `https://152-32-233-173.sslip.io/<token>/start`、`.../stop` 做成 iPhone 快捷指令，
+  加到主屏幕或绑定「轻点背面」。错误 token 一律 404。
+- 组成：`grab-control.service`（服务器本机 127.0.0.1:8787 运行 `control_server.py`）
+  + 系统 Caddy（自动申请 Let's Encrypt 证书，监听 80/443 并反向代理到 8787）。
+  控制动作直接复用 M4 客户端同一个 `app_backend.py start|stop`。

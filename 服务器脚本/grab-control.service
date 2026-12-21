@@ -1,0 +1,15 @@
+[Unit]
+Description=M4 手机开关（本机 8787，由 Caddy 提供 HTTPS）
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/grab
+ExecStart=/usr/bin/python3 /home/ubuntu/grab/control_server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
