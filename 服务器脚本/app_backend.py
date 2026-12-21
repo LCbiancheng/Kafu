@@ -35,6 +35,8 @@ ADMINS = {"17": "客服无感", "54": "客服四季豆", "47": "我们", "55": "
 
 # 允许从 App 一键交接的目标客服（与站点 /api/admin/staff 一致）。
 AGENTS = {"54": "客服四季豆", "55": "客服小羊"}
+# Bark 通知里用的短名。
+AGENT_SHORT = {"54": "四季豆", "55": "小羊"}
 # 目标客服的 Bark 推送地址：{"54": "https://api.day.app/<key>", "55": "..."}，只在服务器上，chmod 600。
 BARK_AGENTS_FILE = "/home/ubuntu/grab/.bark_agents.json"
 
@@ -127,8 +129,9 @@ def do_handover(ticket_id, to_admin):
     url = load_bark_agents().get(str(to_admin))
     pushed = False
     if url:
-        title = "有新工单转给你"
-        body = "%s 把 %s 交接给你" % ("客服刘", result.get("ticketNo") or str(ticket_id))
+        short = AGENT_SHORT.get(str(to_admin), name.replace("客服", ""))
+        title = "开始工作了%sヾ(◍°∇°◍)ﾉﾞ" % short
+        body = "客服刘 把工单 %s 交给你" % (result.get("ticketNo") or str(ticket_id))
         link = "https://kefu.ttzzaaww.shop/admin/tickets/%s" % ticket_id
         pushed = bark_push(url, title, body, link)
     result["pushed"] = pushed
