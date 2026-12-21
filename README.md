@@ -9,3 +9,12 @@ Chrome MV3 扩展 + 洛杉矶服务器常驻运行 + macOS 原生客户端。
 - **桌面客户端**：`桌面App/GrabApp.swift`，构建：双击 `桌面App/构建.command`
 - **服务器脚本**：`服务器脚本/`（体检、审计、部署、客户端数据源）
 - **归档**：`归档/`（不纳入版本库，见 `.gitignore`）
+
+## 指派 / 交接
+
+- M4 客户端「已抢到」的工单行末有「指派」菜单，可选 `客服四季豆(54)` / `客服小羊(55)`。
+- 客户端调用 `app_backend.py handover <工单ID> <目标客服ID>`，服务器用站点自己的
+  `POST /api/admin/tickets/{id}/handover` 交接（与网页「交接」按钮同一接口），
+  成功后给目标客服的 Bark 推送一条「有新工单转给你」。
+- 目标客服的 Bark 地址保存在服务器的 `/home/ubuntu/grab/.bark_agents.json`
+  （`{"54":"https://api.day.app/<key>","55":"..."}`，chmod 600，不进代码库）。

@@ -7,7 +7,7 @@
   python3 app_backend.py start      # 启动抢单后返回 JSON
   python3 app_backend.py stop       # 停止抢单后返回 JSON
 """
-import json, re, subprocess, sys, time, datetime, collections, urllib.request
+import json, re, subprocess, sys, time, datetime, collections, urllib.request, urllib.parse
 
 GRAB = "/home/ubuntu/grab"
 sys.path.insert(0, GRAB)
@@ -33,6 +33,11 @@ EXPR = (
 ADMINS = {"17": "客服无感", "54": "客服四季豆", "47": "我们", "55": "客服小羊",
           "16": "客服16", "45": "客服45"}
 
+# 允许从 App 一键交接的目标客服（与站点 /api/admin/staff 一致）。
+AGENTS = {"54": "客服四季豆", "55": "客服小羊"}
+# 目标客服的 Bark 推送地址：{"54": "https://api.day.app/<key>", "55": "..."}，只在服务器上，chmod 600。
+BARK_AGENTS_FILE = "/home/ubuntu/grab/.bark_agents.json"
+
 
 def sh(cmd, timeout=60):
     try:
@@ -44,6 +49,91 @@ def sh(cmd, timeout=60):
 
 def active(unit):
     return sh("systemctl is-active " + unit, 10) or "unknown"
+
+
+def load_bark_agents():
+    try:
+        with open(BARK_AGENTS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def bark_push(url, title, body, link=None):
+    """发一条 Bark 推送；失败不影响交接本身。"""
+    try:
+        if not url.startswith("http"):
+            url = "https://api.day.app/" + url
+        full = url.rstrip("/") + "/" + urllib.parse.quote(title) + "/" + urllib.parse.quote(body)
+        query = "group=" + urllib.parse.quote("指派")
+        if link:
+            query += "&url=" + urllib.parse.quote(link, safe="")
+        with urllib.request.urlopen(full + "?" + query, timeout=15) as r:
+            return 200 <= r.status < 300
+    except Exception:
+        return False
+
+
+HANDOVER_JS = """(async()=>{try{
+const mr=await fetch('/api/admin/me',{credentials:'same-origin',cache:'no-store'});
+if(mr.status===401||(mr.redirected&&new URL(mr.url).pathname==='/admin/login'))return JSON.stringify({ok:false,stage:'login',status:mr.status,ticketNo:null,targetId:__TARGET__,targetName:'__NAME__',message:'登录态已丢失，请先重新登录'});
+const me=await mr.json();
+const gr=await fetch('/api/admin/tickets/__TICKET__',{credentials:'same-origin',cache:'no-store'});
+if(gr.status!==200)return JSON.stringify({ok:false,stage:'read',status:gr.status,ticketNo:null,targetId:__TARGET__,targetName:'__NAME__',message:gr.status===401?'登录态已丢失':'读取工单失败'});
+const t=await gr.json();
+const targetId=__TARGET__;
+const targetName='__NAME__';
+if(t.assignedAdminId!==me.id)return JSON.stringify({ok:false,stage:'owner',status:200,ticketNo:t.ticketNo,targetId:targetId,targetName:targetName,message:'该单当前已不属于你（'+(t.assignedAdmin||'无人')+'）'});
+if(!['WAITING_ORDER','NEED_MORE','MANUAL_REVIEW','APPROVED','PROCESSING'].includes(t.status))return JSON.stringify({ok:false,stage:'status',status:200,ticketNo:t.ticketNo,targetId:targetId,targetName:targetName,message:'当前状态不能交接：'+(t.status||'')});
+const r=await fetch('/api/admin/tickets/__TICKET__/handover',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({toAdminId:targetId})});
+const txt=await r.text();let b=null;try{b=JSON.parse(txt)}catch(e){}
+return JSON.stringify({ok:r.ok,stage:'handover',status:r.status,ticketNo:t.ticketNo,targetId:targetId,targetName:targetName,message:r.ok?'已交接':((b&&(b.error||b.message))||txt.slice(0,200))});
+}catch(e){return JSON.stringify({ok:false,stage:'exception',status:0,ticketNo:null,targetId:__TARGET__,targetName:'__NAME__',message:String(e)})}})()"""
+
+
+def do_handover(ticket_id, to_admin):
+    """用站点自己的 handover 接口把工单交接给目标客服，成功后推 Bark 到对方手机。"""
+    name = AGENTS.get(str(to_admin), "")
+    if not name:
+        return {"ok": False, "message": "不支持的目标客服", "targetId": int(to_admin), "targetName": ""}
+    expr = (HANDOVER_JS.replace("__TICKET__", str(ticket_id))
+            .replace("__TARGET__", str(to_admin)).replace("__NAME__", name))
+    try:
+        out = subprocess.run([sys.executable, GRAB + "/srv_eval.py", expr, "--only", "main"],
+                             capture_output=True, text=True, timeout=60).stdout
+    except Exception as e:
+        return {"ok": False, "message": "执行超时或失败：" + str(e), "targetId": int(to_admin), "targetName": name}
+    result = None
+    for line in out.splitlines():
+        if "] " not in line:
+            continue
+        try:
+            val = json.loads(line.split("] ", 1)[1])
+            if isinstance(val, str):
+                val = json.loads(val)
+            if isinstance(val, dict):
+                result = val
+                break
+        except Exception:
+            pass
+    if result is None:
+        return {"ok": False, "message": "没有拿到交接结果（监控页可能不可用）",
+                "targetId": int(to_admin), "targetName": name}
+    result.setdefault("targetId", int(to_admin))
+    result.setdefault("targetName", name)
+    if not result.get("ok"):
+        return result
+    url = load_bark_agents().get(str(to_admin))
+    pushed = False
+    if url:
+        title = "有新工单转给你"
+        body = "%s 把 %s 交接给你" % ("客服刘", result.get("ticketNo") or str(ticket_id))
+        link = "https://kefu.ttzzaaww.shop/admin/tickets/%s" % ticket_id
+        pushed = bark_push(url, title, body, link)
+    result["pushed"] = pushed
+    result["message"] = "已交接"
+    return result
 
 
 def page_snapshot():
@@ -103,16 +193,23 @@ def build_tickets(activity):
             c = ts_ms(text.split("create=", 1)[1], year) if "create=" in text else None
             if c and "createdAt" not in rec:
                 rec["createdAt"] = c
-        if e.get("phase") == "claim-next-ok":
-            rec["winAt"] = e.get("at")
-            m = re.search(r"第 (\d+) 发，(\d+)ms", text)
-            if m:
-                rec["shot"] = int(m.group(1))
-                rec["sinceMs"] = int(m.group(2))
+        phase = e.get("phase")
+        # 抢到单的确认信号有三条路径：接口连发命中（claim-next-ok）、
+        # MAIN 直发 /claim 成功（direct-claim-ok）、网站明确返回成功（confirmed）。
+        # 之前只认 claim-next-ok，导致纯直发抢到的单在 App 里显示成「观察中」。
+        if phase in ("claim-next-ok", "direct-claim-ok", "confirmed"):
+            at = e.get("at")
+            if at is not None and ("winAt" not in rec or at < rec["winAt"]):
+                rec["winAt"] = at
+                rec["reason"] = e.get("reason") or rec.get("reason") or ""
+            if phase == "claim-next-ok":
+                m = re.search(r"第 (\d+) 发，(\d+)ms", text)
+                if m:
+                    rec["shot"] = int(m.group(1))
+                    rec["sinceMs"] = int(m.group(2))
             m = re.search(r"id=(\d+)", text)
             if m:
                 rec["id"] = m.group(1)
-            rec["reason"] = e.get("reason") or ""
         if e.get("phase") == "target-found":
             m = re.search(r"接口ID=(\d+)", text)
             if m:
@@ -188,6 +285,12 @@ def build_tickets(activity):
 
 def main():
     action = (sys.argv[1] if len(sys.argv) > 1 else "status").lower()
+    handover_result = None
+    if action == "handover":
+        if len(sys.argv) >= 4 and re.fullmatch(r"\d+", sys.argv[2]) and sys.argv[3] in AGENTS:
+            handover_result = do_handover(sys.argv[2], sys.argv[3])
+        else:
+            handover_result = {"ok": False, "message": "交接参数不正确"}
     if action == "start":
         sh("sudo -n systemctl enable grab-chrome; sudo -n systemctl start grab-chrome", 90)
         sh("sudo -n systemctl enable --now grab-watchdog.timer", 60)
@@ -243,6 +346,7 @@ def main():
             "guard": snap.get("guard"),
         },
         "tickets": build_tickets(snap.get("activity") or []),
+        "handover": handover_result,
     }
     print(json.dumps(payload, ensure_ascii=False))
 

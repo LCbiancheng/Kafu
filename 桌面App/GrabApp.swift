@@ -10,6 +10,16 @@ struct Payload: Decodable {
     let serverEpochMs: Double?
     let status: Status
     var tickets: [Ticket]
+    let handover: HandoverResult?
+}
+
+struct HandoverResult: Decodable, Equatable {
+    let ok: Bool
+    let ticketNo: String?
+    let targetId: Int?
+    let targetName: String?
+    let message: String?
+    let pushed: Bool?
 }
 
 struct Status: Decodable, Equatable {
@@ -35,7 +45,14 @@ struct Ticket: Decodable, Identifiable, Equatable {
     let latencyMs: Double?
     let competitor: String?
     let stale: Bool?
+    /// 站点工单 ID（后端字段名是 id），交接接口需要它。
+    let ticketId: String?
     var id: String { no }
+
+    enum CodingKeys: String, CodingKey {
+        case no, queuedAt, result, markAt, latencyMs, competitor, stale
+        case ticketId = "id"
+    }
 
     var resultLabel: String {
         switch result {
@@ -174,6 +191,8 @@ final class Model: ObservableObject {
     @Published var banner: String?
     @Published var lastRefresh: Date?
     @Published var actionNote: String = ""
+    @Published var assignMessage: String?
+    @Published var handed: [String: String] = [:]
     private let onWin: () -> Void
 
     @Published private(set) var stats: DailyStats
@@ -199,6 +218,13 @@ final class Model: ObservableObject {
     func refresh() { call("status") }
     func start() { call("start") }
     func stop() { call("stop") }
+    func handover(_ ticket: Ticket, toAdminId: Int) {
+        guard let tid = ticket.ticketId, !tid.isEmpty else {
+            assignMessage = "缺少工单 ID，无法指派"
+            return
+        }
+        call("handover \(tid) \(toAdminId)")
+    }
 
     // 调度从上次请求开始计时。自动同步不会反复禁用工具栏或闪烁加载文案。
     func syncLoop() async {
@@ -329,6 +355,19 @@ final class Model: ObservableObject {
         }
         updateDay(force: statsChanged)
         lastRefresh = Date()
+        if let h = payload.handover {
+            if h.ok {
+                let target = h.targetName ?? "目标客服"
+                let tno = h.ticketNo ?? ""
+                if !tno.isEmpty { handed[tno] = target }
+                var message = "已把 \(tno.isEmpty ? "该单" : tno) 交接给 \(target)"
+                message += h.pushed == true ? "，对方手机会收到 Bark 通知"
+                    : "（对方 Bark 未配置，未推送手机）"
+                assignMessage = message
+            } else {
+                assignMessage = "交接失败：\(h.message ?? "未知错误")"
+            }
+        }
         switch action {
         case "start": actionNote = "已发送启动命令"
         case "stop": actionNote = "已停止抢单"
@@ -780,6 +819,13 @@ struct TicketTable: View, Equatable {
     let rows: [Ticket]
     let filter: TicketFilter
     let loadingMessage: String?
+    let handed: [String: String]
+    @EnvironmentObject private var model: Model
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rows == rhs.rows && lhs.filter == rhs.filter
+            && lhs.loadingMessage == rhs.loadingMessage && lhs.handed == rhs.handed
+    }
 
     var body: some View {
         Table(rows) {
@@ -817,6 +863,27 @@ struct TicketTable: View, Equatable {
                     .help(name)
             }
             .width(min: 76, ideal: 92)
+            TableColumn("指派") { ticket in
+                if ticket.result == "win", ticket.ticketId?.isEmpty == false {
+                    if let name = handed[ticket.no] {
+                        Text("已转 \(name)").foregroundStyle(.secondary)
+                    } else {
+                        Menu {
+                            Button("客服四季豆") { model.handover(ticket, toAdminId: 54) }
+                            Button("客服小羊") { model.handover(ticket, toAdminId: 55) }
+                        } label: {
+                            Label("指派", systemImage: "arrow.turn.up.right")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .disabled(model.busy)
+                        .help("把这张工单交接给对应客服")
+                    }
+                } else {
+                    Text("—").foregroundStyle(.secondary)
+                }
+            }
+            .width(min: 88, ideal: 96)
         }
         .lineLimit(1)
         .tableStyle(.inset(alternatesRowBackgrounds: !rows.isEmpty))
@@ -906,7 +973,8 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 22)
                 .padding(.bottom, 10)
-                TicketTable(rows: model.history.rows(for: filter), filter: filter, loadingMessage: loadingMessage)
+                TicketTable(rows: model.history.rows(for: filter), filter: filter,
+                            loadingMessage: loadingMessage, handed: model.handed)
                     .equatable()
                 Divider()
                 footer
@@ -938,6 +1006,14 @@ struct ContentView: View {
         }
         .task(id: autoRefresh) {
             if autoRefresh { await model.syncLoop() }
+        }
+        .alert("指派结果", isPresented: Binding(
+            get: { model.assignMessage != nil },
+            set: { if !$0 { model.assignMessage = nil } }
+        )) {
+            Button("好") { model.assignMessage = nil }
+        } message: {
+            Text(model.assignMessage ?? "")
         }
     }
 

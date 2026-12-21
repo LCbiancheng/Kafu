@@ -11,3 +11,5 @@ node_modules/
 
 归档/
 *.app
+
+__pycache__/
