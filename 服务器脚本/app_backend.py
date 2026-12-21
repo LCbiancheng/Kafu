@@ -131,7 +131,7 @@ def do_handover(ticket_id, to_admin):
     if url:
         short = AGENT_SHORT.get(str(to_admin), name.replace("客服", ""))
         title = "开始工作了%sヾ(◍°∇°◍)ﾉﾞ" % short
-        body = "客服刘 把工单 %s 交给你" % (result.get("ticketNo") or str(ticket_id))
+        body = "工单%s需要你处理哦" % (result.get("ticketNo") or str(ticket_id))
         link = "https://kefu.ttzzaaww.shop/admin/tickets/%s" % ticket_id
         pushed = bark_push(url, title, body, link)
     result["pushed"] = pushed
