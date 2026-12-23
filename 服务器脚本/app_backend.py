@@ -37,7 +37,11 @@ ADMINS = {"17": "客服无感", "54": "客服四季豆", "47": "我们", "55": "
 AGENTS = {"54": "客服四季豆", "55": "客服小羊"}
 # Bark 通知里用的短名。
 AGENT_SHORT = {"54": "四季豆", "55": "小羊"}
-# 目标客服的 Bark 推送地址：{"54": "https://api.day.app/<key>", "55": "..."}，只在服务器上，chmod 600。
+# 目标客服推送配置（只在服务器上，chmod 600，不进代码库）：
+#   {"54": {"channel": "bark", "key": "https://api.day.app/<key>"},
+#    "55": {"channel": "pushplus", "token": "<token>", "pushplusChannel": "app"}}
+# 旧的 .bark_agents.json（{"54":"https://..."}）仍兼容读取。
+NOTIFY_AGENTS_FILE = "/home/ubuntu/grab/.notify_agents.json"
 BARK_AGENTS_FILE = "/home/ubuntu/grab/.bark_agents.json"
 
 
@@ -75,6 +79,57 @@ def bark_push(url, title, body, link=None):
             return 200 <= r.status < 300
     except Exception:
         return False
+
+
+def pushplus_push(token, title, content, channel="app"):
+    """PushPlus（推送加）推送；鸿蒙可用官方 App（已接华为系统推送）。"""
+    try:
+        payload = {"token": token, "title": title, "content": content,
+                   "template": "txt", "channel": channel}
+        req = urllib.request.Request(
+            "https://www.pushplus.plus/send",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        return data.get("code") == 200
+    except Exception:
+        return False
+
+
+def load_agent_notify():
+    try:
+        with open(NOTIFY_AGENTS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data:
+            return data
+    except Exception:
+        pass
+    # 兼容旧配置：值就是 Bark URL。
+    try:
+        with open(BARK_AGENTS_FILE, encoding="utf-8") as f:
+            old = json.load(f)
+        if isinstance(old, dict):
+            return {str(k): {"channel": "bark", "key": str(v)}
+                    for k, v in old.items() if isinstance(v, str)}
+    except Exception:
+        pass
+    return {}
+
+
+def notify_agent(to_admin, title, body, link=None):
+    cfg = load_agent_notify().get(str(to_admin))
+    if isinstance(cfg, str):
+        cfg = {"channel": "bark", "key": cfg}
+    if not isinstance(cfg, dict):
+        return False
+    channel = str(cfg.get("channel") or "bark").lower()
+    if channel == "bark":
+        return bark_push(str(cfg.get("key") or cfg.get("url") or ""), title, body, link)
+    if channel in ("pushplus", "pp"):
+        return pushplus_push(str(cfg.get("token") or cfg.get("key") or ""), title, body,
+                             str(cfg.get("pushplusChannel") or "app"))
+    return False
 
 
 HANDOVER_JS = """(async()=>{try{
@@ -126,14 +181,11 @@ def do_handover(ticket_id, to_admin):
     result.setdefault("targetName", name)
     if not result.get("ok"):
         return result
-    url = load_bark_agents().get(str(to_admin))
-    pushed = False
-    if url:
-        short = AGENT_SHORT.get(str(to_admin), name.replace("客服", ""))
-        title = "开始工作了%sヾ(◍°∇°◍)ﾉﾞ" % short
-        body = "工单%s需要你处理哦" % (result.get("ticketNo") or str(ticket_id))
-        link = "https://kefu.ttzzaaww.shop/admin/tickets/%s" % ticket_id
-        pushed = bark_push(url, title, body, link)
+    short = AGENT_SHORT.get(str(to_admin), name.replace("客服", ""))
+    title = "开始工作了%sヾ(◍°∇°◍)ﾉﾞ" % short
+    body = "工单%s需要你处理哦" % (result.get("ticketNo") or str(ticket_id))
+    link = "https://kefu.ttzzaaww.shop/admin/tickets/%s" % ticket_id
+    pushed = notify_agent(to_admin, title, body, link)
     result["pushed"] = pushed
     result["message"] = "已交接"
     return result

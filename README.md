@@ -16,8 +16,12 @@ Chrome MV3 扩展 + 洛杉矶服务器常驻运行 + macOS 原生客户端。
 - 客户端调用 `app_backend.py handover <工单ID> <目标客服ID>`，服务器用站点自己的
   `POST /api/admin/tickets/{id}/handover` 交接（与网页「交接」按钮同一接口），
   成功后给目标客服的 Bark 推送一条「开始工作了〈客服名〉ヾ(◍°∇°◍)ﾉﾞ」，正文是「工单TP…需要你处理哦」。
-- 目标客服的 Bark 地址保存在服务器的 `/home/ubuntu/grab/.bark_agents.json`
-  （`{"54":"https://api.day.app/<key>","55":"..."}`，chmod 600，不进代码库）。
+- 推送通道按人配置，存在服务器 `/home/ubuntu/grab/.notify_agents.json`（chmod 600，不进代码库）：
+  `{"54":{"channel":"bark","key":"https://api.day.app/<key>"},"55":{"channel":"pushplus","token":"<token>","pushplusChannel":"app"}}`。
+  旧的 `.bark_agents.json` 仍兼容读取。
+- 小羊是鸿蒙，Bark 只有 iOS 版，走 **PushPlus（推送加）**：华为应用市场装官方 App
+  （原生鸿蒙版，已接华为系统推送），用华为账号登录并完成实名，在个人中心复制「用户 token」。
+  后端用 `POST https://www.pushplus.plus/send` 发 `channel=app`，标题/正文与 Bark 相同。
 
 ## 手机开关（不依赖 Bark）
 
