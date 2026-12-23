@@ -24,14 +24,19 @@ Chrome MV3 扩展 + 洛杉矶服务器常驻运行 + macOS 原生客户端。
 - 代码里也保留 PushPlus 通道（`{"channel":"pushplus","token":"...","pushplusChannel":"app"}`，
   原生鸿蒙 App，需实名）备用。
 
-## 手机开关（不依赖 Bark）
+## 手机控制（开关 + 指派，不依赖 Bark）
 
 - Bark 是「服务器 → 手机」的单向推送，手机不能通过它发指令回来；手机开关走单独的 HTTPS 控制入口。
 - 控制页：`https://152-32-233-173.sslip.io/<token>/`，token 在服务器
   `/home/ubuntu/grab/.control_token`（chmod 600，不进代码库）。
-- 页面里是「启动抢单 / 停止抢单」两个按钮和运行状态；也可以把
+- 页面里是「启动抢单 / 停止抢单」两个按钮、运行状态，以及「我的待处理工单」列表：
+  每个工单可点「给四季豆」/「给小羊」交接（与 M4 客户端的「指派」走同一个 handover 接口，
+  成功后照常给对方推通知）。
+- 工单列表只在打开/刷新页面时查询，不后台轮询，不影响抢单性能。
+- 也可以把
   `https://152-32-233-173.sslip.io/<token>/start`、`.../stop` 做成 iPhone 快捷指令，
-  加到主屏幕或绑定「轻点背面」。错误 token 一律 404。
+  加到主屏幕或绑定「轻点背面」；接口还有 `/tickets`、`/assign/<工单ID>/<54|55>`。
+  错误 token 一律 404。
 - 组成：`grab-control.service`（服务器本机 127.0.0.1:8787 运行 `control_server.py`）
   + 系统 Caddy（自动申请 Let's Encrypt 证书，监听 80/443 并反向代理到 8787）。
   控制动作直接复用 M4 客户端同一个 `app_backend.py start|stop`。

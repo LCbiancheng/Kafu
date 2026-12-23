@@ -210,6 +210,42 @@ def do_handover(ticket_id, to_admin):
     return result
 
 
+LIST_MY_JS = """(async()=>{try{
+const mr=await fetch('/api/admin/me',{credentials:'same-origin',cache:'no-store'});
+if(mr.status===401||(mr.redirected&&new URL(mr.url).pathname==='/admin/login'))return JSON.stringify({ok:false,message:'登录态已丢失'});
+const me=await mr.json();
+const r=await fetch('/api/admin/tickets?page=1&pageSize=100',{credentials:'same-origin',cache:'no-store'});
+if(r.status!==200)return JSON.stringify({ok:false,message:r.status===401?'登录态已丢失':'读取工单失败'});
+const j=await r.json();
+const active=['WAITING_ORDER','NEED_MORE','MANUAL_REVIEW','APPROVED','PROCESSING'];
+const items=(j.items||[]).filter(x=>x.assignedAdmin===me.displayName&&active.includes(x.status))
+  .map(x=>({id:x.id,no:x.ticketNo,status:x.status,queueNo:x.queueNo||'',updatedAt:x.updatedAt||''}));
+items.sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)));
+return JSON.stringify({ok:true,me:me.id,displayName:me.displayName,total:j.total,items});
+}catch(e){return JSON.stringify({ok:false,message:String(e)})}})()"""
+
+
+def list_my_tickets():
+    """列出当前负责人是我、且仍可交接的工单（给手机控制页用）。只在请求时查询。"""
+    try:
+        out = subprocess.run([sys.executable, GRAB + "/srv_eval.py", LIST_MY_JS, "--only", "main"],
+                             capture_output=True, text=True, timeout=60).stdout
+    except Exception as e:
+        return {"ok": False, "message": "查询超时或失败：" + str(e)}
+    for line in out.splitlines():
+        if "] " not in line:
+            continue
+        try:
+            val = json.loads(line.split("] ", 1)[1])
+            if isinstance(val, str):
+                val = json.loads(val)
+            if isinstance(val, dict):
+                return val
+        except Exception:
+            pass
+    return {"ok": False, "message": "没有拿到工单列表（监控页可能不可用）"}
+
+
 def page_snapshot():
     try:
         out = subprocess.run([sys.executable, GRAB + "/srv_eval.py", EXPR, "--only", "plugin"],
