@@ -7,6 +7,7 @@
   GET/POST  /<token>/start     启动抢单（同 M4 客户端「启动」）
   GET/POST  /<token>/stop      停止抢单（同 M4 客户端「停止」）
   GET       /<token>/status    {"ok":true,"chrome":"active","watchdog":"active"}
+  GET       /<token>/targets   交接目标及通知通道（只含显示信息，不含密钥）
   GET       /<token>/tickets   我的、仍可交接的工单（只在你打开/刷新页面时查）
   GET/POST  /<token>/assign/<工单ID>/<目标客服ID>  交接（54 四季豆 / 55 小羊）
 
@@ -65,11 +66,12 @@ button.mini:disabled{opacity:.45}
 .msg{margin-top:14px;font-size:13px;color:#95a3b8;word-break:break-word;white-space:pre-wrap}
 .section{margin-top:20px;border-top:1px solid rgba(255,255,255,.08);padding-top:16px}
 .section h2{font-size:14px;color:#9fb0c7;font-weight:600;margin:0 0 10px;display:flex;justify-content:space-between;align-items:center}
-.ticket{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.ticket{padding:12px 0;border-bottom:1px solid rgba(255,255,255,.05)}
 .ticket:last-child{border-bottom:0}
 .tno{font-family:ui-monospace,Menlo,monospace;font-size:13px}
 .st{font-size:11px;color:#8b97ad;margin-top:2px}
-.acts{display:flex;gap:6px;flex-shrink:0}
+.acts{display:flex;gap:6px;margin-top:9px}
+.acts button{flex:1;height:36px;font-size:13px}
 </style>
 </head>
 <body>
@@ -81,7 +83,7 @@ button.mini:disabled{opacity:.45}
   <button id="stop" class="stop big" disabled onclick="act('stop')">停止抢单</button>
   <div id="msg" class="msg"></div>
   <div class="section">
-    <h2>我的待处理工单 <button class="mini" onclick="loadTickets()">刷新</button></h2>
+    <h2>我的待处理工单 <button class="mini" onclick="reloadAll()">刷新</button></h2>
     <div id="tickets" class="msg">加载中…</div>
   </div>
 </div>
@@ -117,8 +119,26 @@ async function act(a) {
 }
 const ACTIVE_LABEL = {WAITING_ORDER:'等待订单',NEED_MORE:'待补充',MANUAL_REVIEW:'需核对',APPROVED:'已核验',PROCESSING:'处理中'};
 let ticketMap = {};
+let assignTargets = [
+  {id:54,name:'客服四季豆',short:'四季豆',channelName:'Bark',configured:true},
+  {id:55,name:'客服小羊',short:'小羊',channelName:'企业微信',configured:true}
+];
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function targetFor(id) { return assignTargets.find(t => Number(t.id) === Number(id)); }
+function targetLabel(t) {
+  const short = t.short || String(t.name || '').replace(/^客服/, '') || ('#' + t.id);
+  const via = t.channelName ? ' · ' + t.channelName : '';
+  const off = t.configured === false ? '（未配置通知）' : '';
+  return '给' + short + via + off;
+}
+async function loadTargets() {
+  try {
+    const r = await fetch(base + '/targets', { cache: 'no-store' });
+    const j = await r.json();
+    if (j.ok && Array.isArray(j.targets) && j.targets.length) assignTargets = j.targets;
+  } catch (e) { /* 保留内置目标，不影响交接 */ }
 }
 async function loadTickets() {
   const box = $('tickets');
@@ -134,15 +154,21 @@ async function loadTickets() {
     box.innerHTML = items.map(t =>
       '<div class="ticket"><div><div class="tno">' + esc(t.no) + '</div><div class="st">' +
       esc(ACTIVE_LABEL[t.status] || t.status) + '</div></div><div class="acts">' +
-      '<button class="mini" onclick="assign(' + t.id + ',54)">给四季豆</button>' +
-      '<button class="mini" onclick="assign(' + t.id + ',55)">给小羊</button>' +
+      assignTargets.map(target =>
+        '<button class="mini" onclick="assign(' + Number(t.id) + ',' + Number(target.id) + ')">' +
+        esc(targetLabel(target)) + '</button>').join('') +
       '</div></div>').join('');
   } catch (e) { box.textContent = '读取失败：' + e; }
+}
+async function reloadAll() {
+  await loadTargets();
+  await loadTickets();
 }
 async function assign(id, aid) {
   const t = ticketMap[id];
   const no = t ? t.no : ('#' + id);
-  const name = aid === 54 ? '客服四季豆' : '客服小羊';
+  const target = targetFor(aid);
+  const name = target ? target.name : ('客服' + aid);
   if (!confirm('把 ' + no + ' 交给 ' + name + '？')) return;
   $('msg').textContent = '正在交接…';
   try {
@@ -152,11 +178,11 @@ async function assign(id, aid) {
     $('msg').textContent = text;
     alert(text);
   } catch (e) { $('msg').textContent = '请求失败：' + e; }
-  await loadTickets();
+  await reloadAll();
 }
 refresh(); setInterval(refresh, 5000);
-loadTickets();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) loadTickets(); });
+reloadAll();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadAll(); });
 </script>
 </body>
 </html>
@@ -246,6 +272,13 @@ class Handler(BaseHTTPRequestHandler):
             data = {"ok": False, "message": str(e)}
         return self._send(200 if data.get("ok") else 500, json.dumps(data, ensure_ascii=False))
 
+    def _targets(self):
+        try:
+            data = {"ok": True, "targets": backend.list_assign_targets()}
+        except Exception as e:
+            data = {"ok": False, "message": str(e)}
+        return self._send(200 if data.get("ok") else 500, json.dumps(data, ensure_ascii=False))
+
     def _assign(self, route):
         parts = route.split("/")
         if len(parts) != 3 or not re.fullmatch(r"\d+", parts[1]) or parts[2] not in ("54", "55"):
@@ -257,9 +290,17 @@ class Handler(BaseHTTPRequestHandler):
             ok = bool(res.get("ok"))
             if ok:
                 pushed = res.get("pushed") is True
-                msg = "已把 %s 交给 %s，%s" % (
-                    res.get("ticketNo") or parts[1], res.get("targetName") or "",
-                    "已通知对方" if pushed else "但手机通知未发出")
+                channel = str(res.get("channelName") or "")
+                if pushed and channel:
+                    suffix = "，已发 %s 通知" % channel
+                elif pushed:
+                    suffix = "，已通知对方"
+                elif channel:
+                    suffix = "，但 %s 通知未发出" % channel
+                else:
+                    suffix = "，但对方通知未配置"
+                msg = "已把 %s 交给 %s%s" % (
+                    res.get("ticketNo") or parts[1], res.get("targetName") or "", suffix)
             else:
                 msg = "交接失败：" + str(res.get("message") or "未知错误")
             res["ok"] = ok
@@ -282,6 +323,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._action(route)
         if route == "tickets":
             return self._tickets()
+        if route == "targets":
+            return self._targets()
         if route.startswith("assign/"):
             return self._assign(route)
         return self._send(404, json.dumps({"ok": False, "message": "not found"}))

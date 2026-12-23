@@ -37,6 +37,8 @@ ADMINS = {"17": "客服无感", "54": "客服四季豆", "47": "我们", "55": "
 AGENTS = {"54": "客服四季豆", "55": "客服小羊"}
 # Bark 通知里用的短名。
 AGENT_SHORT = {"54": "四季豆", "55": "小羊"}
+# 交接成功的提示里显示的推送通道名称（绝不下发 key / webhook）。
+CHANNEL_NAMES = {"bark": "Bark", "wecom": "企业微信", "pushplus": "PushPlus"}
 # 目标客服推送配置（只在服务器上，chmod 600，不进代码库）：
 #   {"54": {"channel": "bark", "key": "https://api.day.app/<key>"},
 #    "55": {"channel": "wecom", "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<key>"}}
@@ -133,19 +135,58 @@ def load_agent_notify():
     return {}
 
 
-def notify_agent(to_admin, title, body, link=None):
-    cfg = load_agent_notify().get(str(to_admin))
+def normalize_notify_channel(cfg):
+    """把通知配置归一成 (channel, cfg)；兼容旧配置里直接写 Bark URL 的字符串。"""
     if isinstance(cfg, str):
         cfg = {"channel": "bark", "key": cfg}
     if not isinstance(cfg, dict):
-        return False
+        return "", {}
     channel = str(cfg.get("channel") or "bark").lower()
+    if channel in ("pushplus", "pp"):
+        channel = "pushplus"
+    elif channel in ("wecom", "wecom_bot", "wecombot"):
+        channel = "wecom"
+    return channel, cfg
+
+
+def notify_channel_ready(channel, cfg):
+    """只检查是否填了对应通道的必要字段，不把密钥发到前端。"""
+    if channel == "bark":
+        return bool(str(cfg.get("key") or cfg.get("url") or "").strip())
+    if channel == "pushplus":
+        return bool(str(cfg.get("token") or cfg.get("key") or "").strip())
+    if channel == "wecom":
+        return bool(str(cfg.get("webhook") or cfg.get("url") or cfg.get("key") or "").strip())
+    return False
+
+
+def list_assign_targets():
+    """给 App 和手机控制页共用的交接目标列表；只含显示信息，不含任何推送密钥。"""
+    configs = load_agent_notify()
+    targets = []
+    for admin_id, name in AGENTS.items():
+        channel, cfg = normalize_notify_channel(configs.get(admin_id))
+        targets.append({
+            "id": int(admin_id),
+            "name": name,
+            "short": AGENT_SHORT.get(admin_id, name.replace("客服", "")),
+            "channel": channel,
+            "channelName": CHANNEL_NAMES.get(channel, channel),
+            "configured": notify_channel_ready(channel, cfg),
+        })
+    return targets
+
+
+def notify_agent(to_admin, title, body, link=None):
+    channel, cfg = normalize_notify_channel(load_agent_notify().get(str(to_admin)))
+    if not channel:
+        return False
     if channel == "bark":
         return bark_push(str(cfg.get("key") or cfg.get("url") or ""), title, body, link)
-    if channel in ("pushplus", "pp"):
+    if channel == "pushplus":
         return pushplus_push(str(cfg.get("token") or cfg.get("key") or ""), title, body,
                              str(cfg.get("pushplusChannel") or "app"))
-    if channel in ("wecom", "wecom_bot", "wecombot"):
+    if channel == "wecom":
         return wecom_bot_push(str(cfg.get("webhook") or cfg.get("url") or cfg.get("key") or ""),
                               title, body, link)
     return False
@@ -205,7 +246,10 @@ def do_handover(ticket_id, to_admin):
     body = "工单%s需要你处理哦" % (result.get("ticketNo") or str(ticket_id))
     link = "https://kefu.ttzzaaww.shop/admin/tickets/%s" % ticket_id
     pushed = notify_agent(to_admin, title, body, link)
+    channel, _ = normalize_notify_channel(load_agent_notify().get(str(to_admin)))
     result["pushed"] = pushed
+    result["channel"] = channel
+    result["channelName"] = CHANNEL_NAMES.get(channel, channel)
     result["message"] = "已交接"
     return result
 
@@ -457,6 +501,7 @@ def main():
         },
         "tickets": build_tickets(snap.get("activity") or []),
         "handover": handover_result,
+        "assignTargets": list_assign_targets(),
     }
     print(json.dumps(payload, ensure_ascii=False))
 

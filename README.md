@@ -12,10 +12,12 @@ Chrome MV3 扩展 + 洛杉矶服务器常驻运行 + macOS 原生客户端。
 
 ## 指派 / 交接
 
-- M4 客户端「已抢到」的工单行末有「指派」菜单，可选 `客服四季豆(54)` / `客服小羊(55)`。
+- M4 客户端「已抢到」的工单行末有「指派」菜单，目标显示各自的通知通道：
+  `客服四季豆 · Bark(54)` / `客服小羊 · 企业微信(55)`（列表由服务器配置生成，不暴露密钥）。
 - 客户端调用 `app_backend.py handover <工单ID> <目标客服ID>`，服务器用站点自己的
   `POST /api/admin/tickets/{id}/handover` 交接（与网页「交接」按钮同一接口），
-  成功后给目标客服的 Bark 推送一条「开始工作了〈客服名〉ヾ(◍°∇°◍)ﾉﾞ」，正文是「工单TP…需要你处理哦」。
+  成功后按目标客服的通知通道推送一条「开始工作了〈客服名〉ヾ(◍°∇°◍)ﾉﾞ」，
+  正文是「工单TP…需要你处理哦」；交接结果会显示实际通知通道。
 - 推送通道按人配置，存在服务器 `/home/ubuntu/grab/.notify_agents.json`（chmod 600，不进代码库）：
   `{"54":{"channel":"bark","key":"https://api.day.app/<key>"},"55":{"channel":"wecom","webhook":"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<key>"}}`。
   旧的 `.bark_agents.json` 仍兼容读取。
@@ -30,12 +32,13 @@ Chrome MV3 扩展 + 洛杉矶服务器常驻运行 + macOS 原生客户端。
 - 控制页：`https://152-32-233-173.sslip.io/<token>/`，token 在服务器
   `/home/ubuntu/grab/.control_token`（chmod 600，不进代码库）。
 - 页面里是「启动抢单 / 停止抢单」两个按钮、运行状态，以及「我的待处理工单」列表：
-  每个工单可点「给四季豆」/「给小羊」交接（与 M4 客户端的「指派」走同一个 handover 接口，
-  成功后照常给对方推通知）。
+  每个工单可点「给四季豆 · Bark」/「给小羊 · 企业微信」交接（与 M4 客户端的「指派」走同一个
+  handover 接口，成功后照常给对方推通知）。
 - 工单列表只在打开/刷新页面时查询，不后台轮询，不影响抢单性能。
 - 也可以把
   `https://152-32-233-173.sslip.io/<token>/start`、`.../stop` 做成 iPhone 快捷指令，
-  加到主屏幕或绑定「轻点背面」；接口还有 `/tickets`、`/assign/<工单ID>/<54|55>`。
+  加到主屏幕或绑定「轻点背面」；接口还有 `/tickets`、`/targets`、
+  `/assign/<工单ID>/<54|55>`（`/targets` 只返回目标名和通知通道，不含任何密钥）。
   错误 token 一律 404。
 - 组成：`grab-control.service`（服务器本机 127.0.0.1:8787 运行 `control_server.py`）
   + 系统 Caddy（自动申请 Let's Encrypt 证书，监听 80/443 并反向代理到 8787）。

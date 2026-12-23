@@ -11,6 +11,7 @@ struct Payload: Decodable {
     let status: Status
     var tickets: [Ticket]
     let handover: HandoverResult?
+    let assignTargets: [AssignTarget]?
 }
 
 struct HandoverResult: Decodable, Equatable {
@@ -20,7 +21,27 @@ struct HandoverResult: Decodable, Equatable {
     let targetName: String?
     let message: String?
     let pushed: Bool?
+    let channel: String?
+    let channelName: String?
 }
+
+struct AssignTarget: Decodable, Equatable, Identifiable {
+    let id: Int
+    let name: String
+    let short: String?
+    let channelName: String?
+    let configured: Bool?
+
+    var menuLabel: String {
+        let via = channelName.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+        return "\(name)\(via)" + (configured == false ? "（未配置通知）" : "")
+    }
+}
+
+private let defaultAssignTargets = [
+    AssignTarget(id: 54, name: "客服四季豆", short: "四季豆", channelName: "Bark", configured: true),
+    AssignTarget(id: 55, name: "客服小羊", short: "小羊", channelName: "企业微信", configured: true),
+]
 
 struct Status: Decodable, Equatable {
     let chrome: String?
@@ -193,6 +214,7 @@ final class Model: ObservableObject {
     @Published var actionNote: String = ""
     @Published var assignMessage: String?
     @Published var handed: [String: String] = [:]
+    @Published private(set) var assignTargets: [AssignTarget] = defaultAssignTargets
     private let onWin: () -> Void
 
     @Published private(set) var stats: DailyStats
@@ -341,6 +363,7 @@ final class Model: ObservableObject {
                            tokens: old.tokens, pool: old.pool, loggedIn: old.loggedIn)
         }
         if status != state { status = state }
+        if let targets = payload.assignTargets, !targets.isEmpty { assignTargets = targets }
         let day = Receipt.day(payload.serverEpochMs ?? Date().timeIntervalSince1970 * 1000)
         var statsChanged = ledger.recordDay(day)
         let changed = history.all != payload.tickets
@@ -361,8 +384,12 @@ final class Model: ObservableObject {
                 let tno = h.ticketNo ?? ""
                 if !tno.isEmpty { handed[tno] = target }
                 var message = "已把 \(tno.isEmpty ? "该单" : tno) 交接给 \(target)"
-                message += h.pushed == true ? "，对方手机会收到 Bark 通知"
-                    : "（对方 Bark 未配置，未推送手机）"
+                let channel = h.channelName ?? ""
+                if h.pushed == true {
+                    message += channel.isEmpty ? "，已通知对方" : "，已发 \(channel) 通知"
+                } else {
+                    message += channel.isEmpty ? "，但对方通知未配置" : "，但 \(channel) 通知未发出"
+                }
                 assignMessage = message
             } else {
                 assignMessage = "交接失败：\(h.message ?? "未知错误")"
@@ -869,8 +896,9 @@ struct TicketTable: View, Equatable {
                         Text("已转 \(name)").foregroundStyle(.secondary)
                     } else {
                         Menu {
-                            Button("客服四季豆") { model.handover(ticket, toAdminId: 54) }
-                            Button("客服小羊") { model.handover(ticket, toAdminId: 55) }
+                            ForEach(model.assignTargets) { target in
+                                Button(target.menuLabel) { model.handover(ticket, toAdminId: target.id) }
+                            }
                         } label: {
                             Label("指派", systemImage: "arrow.turn.up.right")
                         }
