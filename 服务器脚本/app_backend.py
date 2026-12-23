@@ -39,7 +39,8 @@ AGENTS = {"54": "客服四季豆", "55": "客服小羊"}
 AGENT_SHORT = {"54": "四季豆", "55": "小羊"}
 # 目标客服推送配置（只在服务器上，chmod 600，不进代码库）：
 #   {"54": {"channel": "bark", "key": "https://api.day.app/<key>"},
-#    "55": {"channel": "pushplus", "token": "<token>", "pushplusChannel": "app"}}
+#    "55": {"channel": "wecom", "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<key>"}}
+# 也支持 pushplus（{"channel":"pushplus","token":"...","pushplusChannel":"app"}）。
 # 旧的 .bark_agents.json（{"54":"https://..."}）仍兼容读取。
 NOTIFY_AGENTS_FILE = "/home/ubuntu/grab/.notify_agents.json"
 BARK_AGENTS_FILE = "/home/ubuntu/grab/.bark_agents.json"
@@ -97,6 +98,21 @@ def pushplus_push(token, title, content, channel="app"):
         return False
 
 
+def wecom_bot_push(webhook, title, body, link=None):
+    """企业微信群机器人（webhook）推送。群成员都能看到。"""
+    try:
+        payload = {"msgtype": "text", "text": {"content": title + "\n" + body}}
+        req = urllib.request.Request(
+            webhook,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        return data.get("errcode") == 0
+    except Exception:
+        return False
+
+
 def load_agent_notify():
     try:
         with open(NOTIFY_AGENTS_FILE, encoding="utf-8") as f:
@@ -129,6 +145,9 @@ def notify_agent(to_admin, title, body, link=None):
     if channel in ("pushplus", "pp"):
         return pushplus_push(str(cfg.get("token") or cfg.get("key") or ""), title, body,
                              str(cfg.get("pushplusChannel") or "app"))
+    if channel in ("wecom", "wecom_bot", "wecombot"):
+        return wecom_bot_push(str(cfg.get("webhook") or cfg.get("url") or cfg.get("key") or ""),
+                              title, body, link)
     return False
 
 
