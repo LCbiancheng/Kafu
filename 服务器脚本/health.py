@@ -67,7 +67,8 @@ def page_state():
                 "const w=localStorage.getItem('grab-assistant-warm-captcha-v1');"
                 "return {alive:d&&d.alive,mode:d&&d.polling&&d.polling.mode,ms:d&&d.intervalMs,"
                 "fetches:d&&d.stats&&d.stats.fetches,errs:d&&d.stats&&d.stats.fetchErrors,"
-                "warmAge:w?Date.now()-JSON.parse(w).at:null,lastError:d&&d.stats&&d.stats.lastError};})())", plugin) or "{}")
+                "warmAge:w?Date.now()-JSON.parse(w).at:null,lastError:d&&d.stats&&d.stats.lastError,"
+                "stateError:d&&d.state&&d.state.error,lastSuccessAgoMs:d&&d.state&&d.state.lastSuccessAgoMs};})())", plugin) or "{}")
         return out
     finally:
         c.close()
@@ -85,10 +86,15 @@ def main():
     if not d.get("alive"): issues.append("页面脚本已停")
     if d.get("ms") != 500: issues.append("页面轮询=" + str(d.get("ms")))
     if d.get("mode") != "background": issues.append("轮询模式=" + str(d.get("mode")))
-    # 单次瞬时超时会自动重试（日志里是 query-failed -> 120ms 后重查），不判失败；
-    # 累计 3 次以上才当作真异常。
+    # fetchErrors 是页面加载以来的累计值，网页成功查询后也不会归零。
+    # 以前按 errs>=5 判异常，导致长期运行必然被看门狗反复重启（每次重启清 0，
+    # 过一阵又累计到 5）。改为只看「现在是否还在出错 / 最近是否成功查过单」。
     errs = int(d.get("errs") or 0)
-    if errs >= 5: issues.append("查询错误=%s(%s)" % (errs, d.get("lastError")))
+    state_error = str(d.get("stateError") or "")
+    since_ok = d.get("lastSuccessAgoMs")
+    if isinstance(since_ok, (int, float)) and since_ok > 15000:
+        issues.append("查单已 %.0f 秒未成功%s" % (
+            since_ok / 1000, ("（%s）" % state_error) if state_error else ""))
     # 状态条可能被最近一次接单结果覆盖（例如「该工单已被 xx 接手」），
     # 只要页面脚本活着、在后台时钟驱动下持续查询，就不再判定为异常。
     if not d.get("alive") or d.get("mode") != "background" or d.get("ms") != 500:
@@ -100,7 +106,7 @@ def main():
         (b["clock"] or {}).get("intervalMs"), d.get("ms"), d.get("mode"), d.get("fetches"), d.get("errs"),
         round(d["warmAge"]) if d.get("warmAge") is not None else None))
     print("构建一致=%s" % ("是" if not b["mismatch"] else "否 " + str(b["mismatch"])))
-    note = ("（瞬时超时 %d 次，已自动重试）" % errs) if 0 < errs < 5 else ""
+    note = ("（累计瞬时超时 %d 次，当前已恢复）" % errs) if errs > 0 else ""
     print("结论: %s%s" % (("✓ 正常" if not issues else "✗ " + "；".join(issues)), note))
     return 0 if not issues else 1
 
