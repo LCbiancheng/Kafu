@@ -26,6 +26,14 @@ Chrome MV3 扩展 + 洛杉矶服务器常驻运行 + macOS 原生客户端。
 - 代码里也保留 PushPlus 通道（`{"channel":"pushplus","token":"...","pushplusChannel":"app"}`，
   原生鸿蒙 App，需实名）备用。
 
+## 漏单提醒
+
+- 监控页第一次看到一个已被其他客服接手的新单时，后台异步用同一个
+  `chrome.storage.local.barkUrl` 给手机推 Bark：标题「漏单了」，
+  正文「工单TP… 被〈客服名〉接走了」。同一单 60 秒内只推一次，我们自己的单和其他原因的跳过不推。
+- 推送只在后台 service worker 的 `recordActivity` 里异步触发，不等待推送结果，
+  不进入队列查询、验证码或 `/claim` 路径，不影响抢单速度。
+
 ## 手机控制（开关 + 指派，不依赖 Bark）
 
 - Bark 是「服务器 → 手机」的单向推送，手机不能通过它发指令回来；手机开关走单独的 HTTPS 控制入口。

@@ -9,6 +9,7 @@ const reservations = new Map();
 let activityWrites = Promise.resolve();
 
 function queueActivity(value) {
+  if (value.phase === "skipped") maybePushBarkMiss(value);
   const entry = { at: Date.now(), phase: value.phase.slice(0, 40), queue: globalThis.grabAssistantQueue.tab, version: globalThis.grabAssistantQueue.version };
   for (const key of ["ticketNo", "reason", "text", "answer"]) {
     if (typeof value[key] === "string") entry[key] = value[key].slice(0, 160);
@@ -42,6 +43,40 @@ function pushBarkWin(ticketNo) {
       fetch(barkUrl.replace(/\/+$/, "") + "/" + title + "/" + body, { method: "GET", cache: "no-store" }).catch(() => {});
     }).catch(() => {});
   } catch {}
+}
+
+// 漏单后异步提醒手机（复用抢到单时配置的 barkUrl）。只在页面已经记录 skipped 之后触发，
+// 不参与队列查询、验证码或 /claim，不等待推送结果。
+const BARK_ADMIN_NAMES = {
+  "16": "客服16", "17": "客服无感", "45": "客服45",
+  "54": "客服四季豆", "55": "客服小羊"
+};
+function pushBarkMiss(ticketNo, adminId) {
+  const no = String(ticketNo || "");
+  try {
+    chrome.storage.local.get(["barkUrl", "barkMissSeen"]).then(({ barkUrl, barkMissSeen }) => {
+      if (typeof barkUrl !== "string" || !/^https:\/\/api\.day\.app\//.test(barkUrl)) return;
+      const now = Date.now();
+      const seen = (barkMissSeen && typeof barkMissSeen === "object") ? barkMissSeen : {};
+      if (no && seen[no] && now - seen[no] < 60000) return;
+      if (no) {
+        seen[no] = now;
+        for (const key of Object.keys(seen)) if (now - seen[key] > 86400000) delete seen[key];
+        chrome.storage.local.set({ barkMissSeen: seen }).catch(() => {});
+      }
+      const who = BARK_ADMIN_NAMES[String(adminId)] || "其他客服";
+      const title = encodeURIComponent("漏单了");
+      const body = encodeURIComponent(no ? ("工单" + no + " 被" + who + "接走了") : ("有工单被" + who + "接走了"));
+      fetch(barkUrl.replace(/\/+$/, "") + "/" + title + "/" + body, { method: "GET", cache: "no-store" }).catch(() => {});
+    }).catch(() => {});
+  } catch {}
+}
+
+function maybePushBarkMiss(value) {
+  if (!value || value.phase !== "skipped" || !/该工单已有处理人/.test(String(value.reason || ""))) return;
+  const match = /(?:^|\s)assigned=(\d+)/.exec(String(value.text || ""));
+  if (!match || match[1] === "47") return; // 47 是我们自己
+  pushBarkMiss(value.ticketNo, match[1]);
 }
 
 function focusTab(tab) {
