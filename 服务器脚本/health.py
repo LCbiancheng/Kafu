@@ -92,7 +92,9 @@ def main():
     errs = int(d.get("errs") or 0)
     state_error = str(d.get("stateError") or "")
     since_ok = d.get("lastSuccessAgoMs")
-    if isinstance(since_ok, (int, float)) and since_ok > 15000:
+    if state_error and not isinstance(since_ok, (int, float)):
+        issues.append("尚无成功查单记录（%s）" % state_error)
+    elif isinstance(since_ok, (int, float)) and since_ok > 15000:
         issues.append("查单已 %.0f 秒未成功%s" % (
             since_ok / 1000, ("（%s）" % state_error) if state_error else ""))
     # 状态条可能被最近一次接单结果覆盖（例如「该工单已被 xx 接手」），
@@ -106,7 +108,7 @@ def main():
         (b["clock"] or {}).get("intervalMs"), d.get("ms"), d.get("mode"), d.get("fetches"), d.get("errs"),
         round(d["warmAge"]) if d.get("warmAge") is not None else None))
     print("构建一致=%s" % ("是" if not b["mismatch"] else "否 " + str(b["mismatch"])))
-    note = ("（累计瞬时超时 %d 次，当前已恢复）" % errs) if errs > 0 else ""
+    note = ("（累计瞬时超时 %d 次）" % errs) if errs > 0 else ""
     print("结论: %s%s" % (("✓ 正常" if not issues else "✗ " + "；".join(issues)), note))
     return 0 if not issues else 1
 
